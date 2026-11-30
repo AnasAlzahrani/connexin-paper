@@ -1,0 +1,58 @@
+# Experiment stack: ORIGINAL relay, as deployed (bridge networks, identity from request body).
+# Runs as its own compose project (cxexp-baseline) with no host ports, so the live sandbox is untouched.
+x-hardening: &hardening
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+
+services:
+  message_bus:
+    build: {context: .., dockerfile: message_bus/Dockerfile}
+    <<: *hardening
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    volumes: [./results/baseline/logs:/app/logs]
+    networks: [gateway_net, alpha_net, beta_net]
+
+  gateway:
+    build: ../gateway
+    <<: *hardening
+    mem_limit: 256m
+    cpus: 0.5
+    environment: [CONNEXIN_GATEWAY_TOKEN=experiment-only-not-a-secret]
+    volumes: [./scripts:/exp:ro, ./runtime:/runtime:ro]
+    networks: [gateway_net]
+
+  worker:
+    build: ../agent_alpha
+    <<: *hardening
+    mem_limit: 256m
+    cpus: 0.5
+    volumes: [./scripts:/exp:ro, ./runtime:/runtime:ro]
+    networks: [alpha_net]
+
+  reviewer:
+    build: ../agent_beta
+    <<: *hardening
+    mem_limit: 256m
+    cpus: 0.5
+    volumes: [./scripts:/exp:ro, ./runtime:/runtime:ro]
+    networks: [beta_net]
+
+  # Receiver for the DIRECT condition: same Python/FastAPI/uvicorn stack, shares worker's network,
+  # no policy check and no ledger. It is not the reviewer, so worker->reviewer stays blocked.
+  echo_peer:
+    build: ../agent_beta
+    <<: *hardening
+    mem_limit: 256m
+    cpus: 0.5
+    command: ["uvicorn", "echo_app:app", "--app-dir", "/exp", "--host", "0.0.0.0", "--port", "8080"]
+    volumes: [./scripts:/exp:ro]
+    networks: [alpha_net]
+
+networks:
+  gateway_net: {driver: bridge}
+  alpha_net: {driver: bridge}
+  beta_net: {driver: bridge}
