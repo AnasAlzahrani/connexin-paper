@@ -1,0 +1,592 @@
+nohup: ignoring input
+=== baseline 09:59:36
+time="2026-11-30T09:59:37Z" level=warning msg="Docker Compose is configured to build using Bake, but buildx isn't installed"
+#0 building with "default" instance using docker driver
+
+#1 [reviewer internal] load build definition from Dockerfile
+#1 transferring dockerfile: 409B done
+#1 DONE 0.0s
+
+#2 [message_bus internal] load build definition from Dockerfile
+#2 transferring dockerfile: 562B done
+#2 DONE 0.0s
+
+#3 [gateway internal] load build definition from Dockerfile
+#3 transferring dockerfile: 422B done
+#3 DONE 0.0s
+
+#4 [worker internal] load build definition from Dockerfile
+#4 transferring dockerfile: 409B done
+#4 DONE 0.0s
+
+#5 [echo_peer internal] load build definition from Dockerfile
+#5 transferring dockerfile: 409B 0.0s done
+#5 DONE 0.1s
+
+#6 [worker internal] load metadata for docker.io/library/python:3.12-slim
+#6 DONE 0.1s
+
+#7 [gateway internal] load .dockerignore
+#7 transferring context: 2B done
+#7 DONE 0.0s
+
+#8 [reviewer internal] load .dockerignore
+#8 transferring context: 2B done
+#8 DONE 0.0s
+
+#9 [worker internal] load .dockerignore
+#9 transferring context: 2B done
+#9 DONE 0.0s
+
+#10 [message_bus internal] load .dockerignore
+#10 transferring context: 2B done
+#10 DONE 0.0s
+
+#11 [echo_peer internal] load .dockerignore
+#11 transferring context: 2B done
+#11 DONE 0.0s
+
+#12 [echo_peer 1/7] FROM docker.io/library/python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de
+#12 resolve docker.io/library/python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de 0.0s done
+#12 DONE 0.0s
+
+#13 [reviewer internal] load build context
+#13 transferring context: 3.50kB done
+#13 DONE 0.0s
+
+#14 [gateway internal] load build context
+#14 transferring context: 11.57kB done
+#14 DONE 0.0s
+
+#15 [echo_peer internal] load build context
+#15 transferring context: 3.50kB done
+#15 DONE 0.0s
+
+#16 [worker internal] load build context
+#16 transferring context: 3.77kB done
+#16 DONE 0.0s
+
+#17 [message_bus internal] load build context
+#17 transferring context: 199B done
+#17 DONE 0.0s
+
+#18 [gateway 3/7] COPY requirements.txt .
+#18 CACHED
+
+#19 [gateway 4/7] RUN pip install --no-cache-dir -r requirements.txt
+#19 CACHED
+
+#20 [gateway 5/7] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
+#20 CACHED
+
+#21 [reviewer 5/7] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
+#21 CACHED
+
+#22 [reviewer 3/7] COPY requirements.txt .
+#22 CACHED
+
+#23 [reviewer 6/7] COPY --chown=app:app main.py .
+#23 CACHED
+
+#24 [reviewer 4/7] RUN pip install --no-cache-dir -r requirements.txt
+#24 CACHED
+
+#25 [echo_peer 7/7] RUN chown -R app:app /app
+#25 CACHED
+
+#26 [worker 2/7] WORKDIR /app
+#26 CACHED
+
+#27 [worker 3/7] COPY requirements.txt .
+#27 CACHED
+
+#28 [worker 5/7] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
+#28 CACHED
+
+#29 [worker 4/7] RUN pip install --no-cache-dir -r requirements.txt
+#29 CACHED
+
+#30 [worker 6/7] COPY --chown=app:app main.py .
+#30 CACHED
+
+#31 [worker 7/7] RUN chown -R app:app /app
+#31 CACHED
+
+#32 [worker] exporting to image
+#32 exporting layers
+#32 ...
+
+#33 [message_bus 3/8] COPY message_bus/requirements.txt .
+#33 CACHED
+
+#34 [message_bus 6/8] COPY --chown=app:app message_bus/main.py .
+#34 CACHED
+
+#26 [message_bus 2/7] WORKDIR /app
+#26 CACHED
+
+#35 [message_bus 4/8] RUN pip install --no-cache-dir -r requirements.txt
+#35 CACHED
+
+#36 [message_bus 5/8] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app &&     mkdir -p /app/logs /app/policies
+#36 CACHED
+
+#37 [message_bus 7/8] COPY --chown=app:app policies/agent_capabilities.json policies/agent_capabilities.json
+#37 CACHED
+
+#38 [message_bus 8/8] RUN chown -R app:app /app
+#38 CACHED
+
+#32 [worker] exporting to image
+#32 exporting layers done
+#32 exporting manifest sha256:a57381062324f5098ccc9ba76f4f9e4413625084b92bb779b33a1276d6e6c705 0.0s done
+#32 exporting config sha256:38357147d73b3a37a35962ee29141d0041641b2bc8e28f2dda4cd2d436cebb0b 0.0s done
+#32 ...
+
+#39 [gateway 6/7] COPY --chown=app:app main.py .
+#39 DONE 0.2s
+
+#32 [worker] exporting to image
+#32 exporting attestation manifest sha256:9fb32ad262b78fa5b6e7a0df2332999162d44957bf0a096075c389faea448fc7
+#32 ...
+
+#40 [reviewer] exporting to image
+#40 exporting layers done
+#40 exporting manifest sha256:26920ca4a558e611174a87b6b41876bd8b742c6d5f69a8277130c6d296b5d418 0.0s done
+#40 exporting config sha256:dfe6b7a4d768b9df3b6906330e63b9550c7505f2751e2f91da843198918191ca 0.0s done
+#40 exporting attestation manifest sha256:b138b2195a2d9bdb49d898be68c50c635df971f8cb7ff56d9a4eb55eb31258ad 0.1s done
+#40 exporting manifest list sha256:75c1112d0a65574df68a90509b635020bd0afaef46032af1eba140d8f65c896a 0.0s done
+#40 naming to docker.io/library/cxexp-baseline-reviewer:latest 0.0s done
+#40 unpacking to docker.io/library/cxexp-baseline-reviewer:latest 0.0s done
+#40 DONE 0.5s
+
+#32 [worker] exporting to image
+#32 exporting attestation manifest sha256:9fb32ad262b78fa5b6e7a0df2332999162d44957bf0a096075c389faea448fc7 0.1s done
+#32 exporting manifest list sha256:90f7c3babd0656cb2233e5759bea1d7a14a853e28fb593757e22ce5e46e31545 0.0s done
+#32 naming to docker.io/library/cxexp-baseline-worker:latest 0.0s done
+#32 unpacking to docker.io/library/cxexp-baseline-worker:latest 0.0s done
+#32 DONE 0.5s
+
+#41 [echo_peer] exporting to image
+#41 exporting layers done
+#41 exporting manifest sha256:b94ad0a64afcc1a0a400772ac7d9c9e1bf2858e73a77ea288fb3dfe383be6fbb 0.0s done
+#41 exporting config sha256:09fe2751c566f63918a77ba0060fcf01dc6fe36a06bd535467b36012e1934d2c 0.0s done
+#41 exporting attestation manifest sha256:7983b6c43c5168b6f9aba0ef2ceac152b2da1cc2608c25140a21f1db34fcb878 0.1s done
+#41 exporting manifest list sha256:5cd5e17f786dfcbfee6b9fd042a26a301a690c0136e9780ab27cf331fbc00cb4 0.0s done
+#41 naming to docker.io/library/cxexp-baseline-echo_peer:latest 0.0s done
+#41 unpacking to docker.io/library/cxexp-baseline-echo_peer:latest 0.0s done
+#41 DONE 0.5s
+
+#42 [message_bus] exporting to image
+#42 exporting layers done
+#42 exporting manifest sha256:0f793528f799543b4735529e6871b3a4363a47aef8f6813a647f9bacdf18d629 0.0s done
+#42 exporting config sha256:49ef352ada8567fb8fff25153b405e36b9b917d0589721cca4a688ce700ab5a6 0.0s done
+#42 exporting attestation manifest sha256:53ea86c3b6e177fa962fb6a4ce3bfdd65d17ea92ab159809ceffdd9d18d037c5 0.1s done
+#42 exporting manifest list sha256:2b18ea3d2a3c600f8b66dca91a81979531d93813723ce82191e7d1c31069a32b 0.0s done
+#42 naming to docker.io/library/cxexp-baseline-message_bus:latest done
+#42 unpacking to docker.io/library/cxexp-baseline-message_bus:latest 0.0s done
+#42 DONE 0.5s
+
+#43 [gateway 7/7] RUN chown -R app:app /app
+#43 DONE 0.6s
+
+#44 [gateway] exporting to image
+#44 ...
+
+#45 [worker] resolving provenance for metadata file
+#45 DONE 0.3s
+
+#44 [gateway] exporting to image
+#44 exporting layers 0.2s done
+#44 exporting manifest sha256:8c73ed7f28b028798930be70760bfde5117b177ba09530b6af5c632b0997cc74 0.0s done
+#44 exporting config sha256:bc70adad7b8f2b8b5b4bdd12f8ce05fd3f697ed6967a677658bb37453021d85b 0.0s done
+#44 exporting attestation manifest sha256:21459113e3179fd4e14916e03fe145c085ed46d83cd2b4afaee5744630b143ca
+#44 exporting attestation manifest sha256:21459113e3179fd4e14916e03fe145c085ed46d83cd2b4afaee5744630b143ca 0.1s done
+#44 exporting manifest list sha256:4c42e2bcfa6d50d925c4794bd89f293d5aee22384d7a179ba58c0de6e19d9547 0.0s done
+#44 naming to docker.io/library/cxexp-baseline-gateway:latest done
+#44 unpacking to docker.io/library/cxexp-baseline-gateway:latest 0.1s done
+#44 DONE 0.4s
+
+#46 [reviewer] resolving provenance for metadata file
+#46 DONE 0.1s
+
+#47 [message_bus] resolving provenance for metadata file
+#47 DONE 0.3s
+
+#48 [echo_peer] resolving provenance for metadata file
+#48 DONE 0.0s
+
+#49 [gateway] resolving provenance for metadata file
+#49 DONE 0.0s
+ echo_peer  Built
+ gateway  Built
+ message_bus  Built
+ reviewer  Built
+ worker  Built
+ Network cxexp-baseline_alpha_net  Creating
+ Network cxexp-baseline_alpha_net  Created
+ Network cxexp-baseline_beta_net  Creating
+ Network cxexp-baseline_beta_net  Created
+ Network cxexp-baseline_gateway_net  Creating
+ Network cxexp-baseline_gateway_net  Created
+ Container cxexp-baseline-gateway-1  Creating
+ Container cxexp-baseline-echo_peer-1  Creating
+ Container cxexp-baseline-reviewer-1  Creating
+ Container cxexp-baseline-message_bus-1  Creating
+ Container cxexp-baseline-worker-1  Creating
+ Container cxexp-baseline-echo_peer-1  Created
+ Container cxexp-baseline-reviewer-1  Created
+ Container cxexp-baseline-gateway-1  Created
+ Container cxexp-baseline-worker-1  Created
+ Container cxexp-baseline-message_bus-1  Created
+ Container cxexp-baseline-gateway-1  Starting
+ Container cxexp-baseline-worker-1  Starting
+ Container cxexp-baseline-reviewer-1  Starting
+ Container cxexp-baseline-echo_peer-1  Starting
+ Container cxexp-baseline-message_bus-1  Starting
+ Container cxexp-baseline-worker-1  Started
+ Container cxexp-baseline-gateway-1  Started
+ Container cxexp-baseline-reviewer-1  Started
+ Container cxexp-baseline-echo_peer-1  Started
+ Container cxexp-baseline-message_bus-1  Started
+attacks done 10:26:37
+handoff done 10:27:00
+concurrency done 10:27:09
+delivery done 10:28:14
+ Container cxexp-baseline-message_bus-1  Stopping
+ Container cxexp-baseline-gateway-1  Stopping
+ Container cxexp-baseline-worker-1  Stopping
+ Container cxexp-baseline-reviewer-1  Stopping
+ Container cxexp-baseline-echo_peer-1  Stopping
+ Container cxexp-baseline-reviewer-1  Stopped
+ Container cxexp-baseline-reviewer-1  Removing
+ Container cxexp-baseline-worker-1  Stopped
+ Container cxexp-baseline-worker-1  Removing
+ Container cxexp-baseline-reviewer-1  Removed
+ Container cxexp-baseline-gateway-1  Stopped
+ Container cxexp-baseline-gateway-1  Removing
+ Container cxexp-baseline-echo_peer-1  Stopped
+ Container cxexp-baseline-echo_peer-1  Removing
+ Container cxexp-baseline-worker-1  Removed
+ Container cxexp-baseline-message_bus-1  Stopped
+ Container cxexp-baseline-message_bus-1  Removing
+ Container cxexp-baseline-echo_peer-1  Removed
+ Container cxexp-baseline-gateway-1  Removed
+ Container cxexp-baseline-message_bus-1  Removed
+ Image cxexp-baseline-worker:latest  Removing
+ Image cxexp-baseline-echo_peer:latest  Removing
+ Image cxexp-baseline-message_bus:latest  Removing
+ Image cxexp-baseline-gateway:latest  Removing
+ Image cxexp-baseline-reviewer:latest  Removing
+ Network cxexp-baseline_gateway_net  Removing
+ Network cxexp-baseline_beta_net  Removing
+ Network cxexp-baseline_alpha_net  Removing
+ Network cxexp-baseline_beta_net  Removed
+ Image cxexp-baseline-reviewer:latest  Removed
+ Network cxexp-baseline_gateway_net  Removed
+ Image cxexp-baseline-echo_peer:latest  Removed
+ Image cxexp-baseline-worker:latest  Removed
+ Image cxexp-baseline-gateway:latest  Removed
+ Image cxexp-baseline-message_bus:latest  Removed
+ Network cxexp-baseline_alpha_net  Removed
+=== hardened 10:28:18
+time="2026-11-30T10:28:18Z" level=warning msg="Docker Compose is configured to build using Bake, but buildx isn't installed"
+#0 building with "default" instance using docker driver
+
+#1 [message_bus internal] load build definition from Dockerfile
+#1 transferring dockerfile: 583B done
+#1 DONE 0.0s
+
+#2 [echo_peer internal] load build definition from Dockerfile
+#2 transferring dockerfile: 409B done
+#2 DONE 0.0s
+
+#3 [worker internal] load build definition from Dockerfile
+#3 transferring dockerfile: 409B 0.0s done
+#3 DONE 0.0s
+
+#4 [reviewer internal] load build definition from Dockerfile
+#4 transferring dockerfile: 409B done
+#4 DONE 0.0s
+
+#5 [gateway internal] load build definition from Dockerfile
+#5 transferring dockerfile: 422B done
+#5 DONE 0.0s
+
+#6 [worker internal] load metadata for docker.io/library/python:3.12-slim
+#6 DONE 0.1s
+
+#7 [gateway internal] load .dockerignore
+#7 transferring context: 2B done
+#7 DONE 0.0s
+
+#8 [reviewer internal] load .dockerignore
+#8 transferring context: 2B done
+#8 DONE 0.0s
+
+#9 [gateway internal] load build context
+#9 DONE 0.0s
+
+#10 [message_bus internal] load .dockerignore
+#10 transferring context: 2B done
+#10 DONE 0.0s
+
+#11 [reviewer internal] load build context
+#11 DONE 0.0s
+
+#12 [echo_peer internal] load .dockerignore
+#12 transferring context: 2B done
+#12 DONE 0.1s
+
+#13 [worker internal] load .dockerignore
+#13 transferring context: 2B done
+#13 DONE 0.1s
+
+#14 [message_bus internal] load build context
+#14 DONE 0.0s
+
+#15 [echo_peer internal] load build context
+#15 DONE 0.0s
+
+#16 [worker internal] load build context
+#16 DONE 0.0s
+
+#17 [message_bus 1/7] FROM docker.io/library/python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de
+#17 resolve docker.io/library/python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de 0.0s done
+#17 resolve docker.io/library/python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de 0.0s done
+#17 DONE 0.1s
+
+#9 [gateway internal] load build context
+#9 transferring context: 64B done
+#9 DONE 0.0s
+
+#15 [echo_peer internal] load build context
+#15 transferring context: 64B done
+#15 DONE 0.0s
+
+#14 [message_bus internal] load build context
+#14 transferring context: 14.93kB done
+#14 DONE 0.0s
+
+#11 [reviewer internal] load build context
+#11 transferring context: 64B done
+#11 DONE 0.0s
+
+#16 [worker internal] load build context
+#16 transferring context: 64B done
+#16 DONE 0.0s
+
+#18 [gateway 4/7] RUN pip install --no-cache-dir -r requirements.txt
+#18 CACHED
+
+#19 [gateway 5/7] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
+#19 CACHED
+
+#20 [gateway 3/7] COPY requirements.txt .
+#20 CACHED
+
+#21 [gateway 6/7] COPY --chown=app:app main.py .
+#21 CACHED
+
+#22 [gateway 7/7] RUN chown -R app:app /app
+#22 CACHED
+
+#23 [echo_peer 4/7] RUN pip install --no-cache-dir -r requirements.txt
+#23 CACHED
+
+#24 [echo_peer 3/7] COPY requirements.txt .
+#24 CACHED
+
+#25 [echo_peer 6/7] COPY --chown=app:app main.py .
+#25 CACHED
+
+#26 [echo_peer 5/7] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
+#26 CACHED
+
+#27 [echo_peer 7/7] RUN chown -R app:app /app
+#27 CACHED
+
+#28 [message_bus 4/8] RUN pip install --no-cache-dir -r requirements.txt
+#28 CACHED
+
+#29 [message_bus 3/8] COPY message_bus/requirements.txt .
+#29 CACHED
+
+#30 [message_bus 5/8] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app &&     mkdir -p /app/logs /app/policies
+#30 CACHED
+
+#31 [worker 4/7] RUN pip install --no-cache-dir -r requirements.txt
+#31 CACHED
+
+#32 [worker 3/7] COPY requirements.txt .
+#32 CACHED
+
+#33 [worker 6/7] COPY --chown=app:app main.py .
+#33 CACHED
+
+#34 [worker 5/7] RUN groupadd --system app &&     useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
+#34 CACHED
+
+#35 [gateway 2/7] WORKDIR /app
+#35 CACHED
+
+#36 [worker 7/7] RUN chown -R app:app /app
+#36 CACHED
+
+#37 [reviewer] exporting to image
+#37 exporting layers 0.0s done
+#37 exporting manifest sha256:b71b5e7e24a7d31c187d1f16e67f4b6beceee5da9f91c471ec36a140a85daece 0.1s done
+#37 exporting config sha256:ca57f5d9b4515619aa26cb89c39dd7784247bd3b56e4c0f6d2566200e4c29eb6
+#37 ...
+
+#38 [message_bus 6/8] COPY --chown=app:app experiments/message_bus_hardened/main.py .
+#38 DONE 0.2s
+
+#37 [reviewer] exporting to image
+#37 exporting config sha256:ca57f5d9b4515619aa26cb89c39dd7784247bd3b56e4c0f6d2566200e4c29eb6 0.1s done
+#37 exporting attestation manifest sha256:6dfcb008b416f8f6214170598cfb8e0d4e1b4ab25cf5fc5164935a28f2fc13d5
+#37 exporting attestation manifest sha256:6dfcb008b416f8f6214170598cfb8e0d4e1b4ab25cf5fc5164935a28f2fc13d5 0.2s done
+#37 exporting manifest list sha256:233f3779bb18c62fa0edad06fb89ffa264733074c883dec7b22103e30d7bb6e7
+#37 ...
+
+#39 [message_bus 7/8] COPY --chown=app:app policies/agent_capabilities.json policies/agent_capabilities.json
+#39 DONE 0.4s
+
+#37 [reviewer] exporting to image
+#37 exporting manifest list sha256:233f3779bb18c62fa0edad06fb89ffa264733074c883dec7b22103e30d7bb6e7 0.1s done
+#37 naming to docker.io/library/cxexp-hardened-reviewer:latest done
+#37 unpacking to docker.io/library/cxexp-hardened-reviewer:latest 0.1s done
+#37 DONE 0.8s
+
+#40 [worker] exporting to image
+#40 exporting layers 0.0s done
+#40 exporting manifest sha256:9fe96332c6ad4055acf9843dbccd67d1bdf927a50a99b76773260d9650fcfd0f 0.1s done
+#40 exporting config sha256:454922b4165bfb7a2ec18d81ab01e7f8cf568f1aeb05eddfc05e88b8af91ef06 0.1s done
+#40 exporting attestation manifest sha256:a80ec685d7a6e0407dd2fe6e4d6d89d337a80c67f2d7600f44271aa9ef47a1f3 0.2s done
+#40 exporting manifest list sha256:3e3374be8caed37afdf84bf1c44bd913f9a55f362ca2a7b1c30872cf9182ec4e 0.1s done
+#40 naming to docker.io/library/cxexp-hardened-worker:latest 0.0s done
+#40 unpacking to docker.io/library/cxexp-hardened-worker:latest 0.1s done
+#40 DONE 0.8s
+
+#41 [echo_peer] exporting to image
+#41 exporting layers 0.0s done
+#41 exporting manifest sha256:45c1a8257b9d24fd3a0a9fef4146858ea760302a74a16b28d9061580eb945ec6 0.1s done
+#41 exporting config sha256:08a35b8b6c83abfdb1db4855553dc8c4cd36cb1c7945b906b3463078da236c31 0.1s done
+#41 exporting attestation manifest sha256:410774d751f2dadc261672dd93029847268cc29b047fa828e6f9ad55c9bfea19 0.2s done
+#41 exporting manifest list sha256:5a56763f7370f87f19e02f3cf0f53edf9869c59a7eeadd7a2ab4f2692612ae72 0.1s done
+#41 naming to docker.io/library/cxexp-hardened-echo_peer:latest 0.0s done
+#41 unpacking to docker.io/library/cxexp-hardened-echo_peer:latest 0.1s done
+#41 DONE 0.8s
+
+#42 [gateway] exporting to image
+#42 exporting layers 0.0s done
+#42 exporting manifest sha256:febbfb5e05f8ad6fee573ef2737fc8b4cf38aace959792a5b8737c624a77ad6f 0.1s done
+#42 exporting config sha256:d7f1314c979c8fe2bd5753d0ab96b657a10da0e8680b98648937be6b7e780a96 0.1s done
+#42 exporting attestation manifest sha256:b99837d041d15f4ceb64a7e8a25e16e7c779d73f5652b429e6ed8978ba0448ea 0.2s done
+#42 exporting manifest list sha256:ac6939312cd4c4d64a6b4f7397d008c069b3458f5a0e17c97d96f17ac9787455 0.1s done
+#42 naming to docker.io/library/cxexp-hardened-gateway:latest 0.0s done
+#42 unpacking to docker.io/library/cxexp-hardened-gateway:latest 0.1s done
+#42 DONE 0.9s
+
+#43 [message_bus 8/8] RUN chown -R app:app /app
+#43 DONE 0.4s
+
+#44 [message_bus] exporting to image
+#44 exporting layers 0.3s done
+#44 exporting manifest sha256:16c57e6bb0fda36b0e74dbefbf6eb1c56aaf01aa63646fd5c43dadc1735b7aa6
+#44 exporting manifest sha256:16c57e6bb0fda36b0e74dbefbf6eb1c56aaf01aa63646fd5c43dadc1735b7aa6 0.0s done
+#44 exporting config sha256:05368a1b8aaa3b704110825b203b3de78f79fb95941fa7eb7f11310dc544b7de 0.0s done
+#44 exporting attestation manifest sha256:9571c533d8a9289e6ad1d6bc122425eff2f2d10a976f46b376763162ff0dd00c 0.1s done
+#44 exporting manifest list sha256:b63784661ade7ee60df156f8cc3edb1c90bfbea5bf2e375185cb324f66bb5547
+#44 exporting manifest list sha256:b63784661ade7ee60df156f8cc3edb1c90bfbea5bf2e375185cb324f66bb5547 0.0s done
+#44 naming to docker.io/library/cxexp-hardened-message_bus:latest done
+#44 unpacking to docker.io/library/cxexp-hardened-message_bus:latest 0.1s done
+#44 DONE 0.7s
+
+#45 [echo_peer] resolving provenance for metadata file
+#45 DONE 0.1s
+
+#46 [gateway] resolving provenance for metadata file
+#46 DONE 0.3s
+
+#47 [worker] resolving provenance for metadata file
+#47 DONE 0.3s
+
+#48 [reviewer] resolving provenance for metadata file
+#48 DONE 0.0s
+
+#49 [message_bus] resolving provenance for metadata file
+#49 DONE 0.0s
+ echo_peer  Built
+ gateway  Built
+ message_bus  Built
+ reviewer  Built
+ worker  Built
+ Network cxexp-hardened_gateway_net  Creating
+ Network cxexp-hardened_gateway_net  Created
+ Network cxexp-hardened_alpha_net  Creating
+ Network cxexp-hardened_alpha_net  Created
+ Network cxexp-hardened_beta_net  Creating
+ Network cxexp-hardened_beta_net  Created
+ Container cxexp-hardened-reviewer-1  Creating
+ Container cxexp-hardened-echo_peer-1  Creating
+ Container cxexp-hardened-message_bus-1  Creating
+ Container cxexp-hardened-gateway-1  Creating
+ Container cxexp-hardened-worker-1  Creating
+ Container cxexp-hardened-message_bus-1  Created
+ Container cxexp-hardened-gateway-1  Created
+ Container cxexp-hardened-reviewer-1  Created
+ Container cxexp-hardened-echo_peer-1  Created
+ Container cxexp-hardened-worker-1  Created
+ Container cxexp-hardened-gateway-1  Starting
+ Container cxexp-hardened-worker-1  Starting
+ Container cxexp-hardened-reviewer-1  Starting
+ Container cxexp-hardened-echo_peer-1  Starting
+ Container cxexp-hardened-message_bus-1  Starting
+ Container cxexp-hardened-worker-1  Started
+ Container cxexp-hardened-reviewer-1  Started
+ Container cxexp-hardened-message_bus-1  Started
+ Container cxexp-hardened-gateway-1  Started
+ Container cxexp-hardened-echo_peer-1  Started
+attacks done 10:28:35
+handoff done 10:29:00
+concurrency done 10:29:09
+delivery done 10:30:15
+ Container cxexp-hardened-worker-1  Stopping
+ Container cxexp-hardened-reviewer-1  Stopping
+ Container cxexp-hardened-echo_peer-1  Stopping
+ Container cxexp-hardened-message_bus-1  Stopping
+ Container cxexp-hardened-gateway-1  Stopping
+ Container cxexp-hardened-gateway-1  Stopped
+ Container cxexp-hardened-gateway-1  Removing
+ Container cxexp-hardened-gateway-1  Removed
+ Container cxexp-hardened-echo_peer-1  Stopped
+ Container cxexp-hardened-echo_peer-1  Removing
+ Container cxexp-hardened-reviewer-1  Stopped
+ Container cxexp-hardened-reviewer-1  Removing
+ Container cxexp-hardened-worker-1  Stopped
+ Container cxexp-hardened-worker-1  Removing
+ Container cxexp-hardened-message_bus-1  Stopped
+ Container cxexp-hardened-message_bus-1  Removing
+ Container cxexp-hardened-echo_peer-1  Removed
+ Container cxexp-hardened-worker-1  Removed
+ Container cxexp-hardened-reviewer-1  Removed
+ Container cxexp-hardened-message_bus-1  Removed
+ Image cxexp-hardened-worker:latest  Removing
+ Image cxexp-hardened-echo_peer:latest  Removing
+ Image cxexp-hardened-gateway:latest  Removing
+ Image cxexp-hardened-message_bus:latest  Removing
+ Image cxexp-hardened-reviewer:latest  Removing
+ Network cxexp-hardened_alpha_net  Removing
+ Network cxexp-hardened_gateway_net  Removing
+ Network cxexp-hardened_beta_net  Removing
+ Network cxexp-hardened_beta_net  Removed
+ Network cxexp-hardened_gateway_net  Removed
+ Image cxexp-hardened-worker:latest  Removed
+ Network cxexp-hardened_alpha_net  Removed
+ Image cxexp-hardened-message_bus:latest  Removed
+ Image cxexp-hardened-reviewer:latest  Removed
+ Image cxexp-hardened-echo_peer:latest  Removed
+ Image cxexp-hardened-gateway:latest  Removed
+=== all done 10:30:18
+UNCHANGED: every non-experiment container has the same ID, name and image before and after
