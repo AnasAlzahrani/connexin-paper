@@ -1,0 +1,1359 @@
+#!/usr/bin/env python3
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+APP = "connexin"
+try:
+    from connexin_build_info import CLI_VERSION as BUILD_CLI_VERSION
+except ImportError:
+    BUILD_CLI_VERSION = "0.3.1-dev"
+CLI_VERSION = os.environ.get("CONNEXIN_CLI_VERSION", BUILD_CLI_VERSION)
+SERVICES = ("external-edge", "gateway", "message-bus", "worker", "reviewer")
+SERVICE_TO_COMPOSE = {
+    "external-edge": "external_edge",
+    "gateway": "gateway",
+    "message-bus": "message_bus",
+    "worker": "worker",
+    "reviewer": "reviewer",
+}
+CHANNELS = {"stable", "beta"}
+EDITIONS = {"runtime", "admin"}
+VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(?:[-]([0-9A-Za-z.-]+))?$")
+SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,253}$")
+IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9._:/@-]+[@]sha256:[0-9a-f]{64}$")
+LOCAL_TAG_RE = re.compile(r"^[A-Za-z0-9._/-]+:[A-Za-z0-9_.-]+$")
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+MINISIGN_KEY_RE = re.compile(r"^[A-Za-z0-9+/=]{40,256}$")
+BUNDLE_SCHEMA = "connexin.signed-bundle.v1"
+MAX_BUNDLE_FILES = 64
+MAX_EXTRACTED_BYTES = 20 * 1024 * 1024 * 1024
+
+
+def result(status: str, message: str) -> None:
+    print(f"{status}: {message}")
+
+
+def fail(message: str, code: int = 1) -> None:
+    result("FAIL", message)
+    raise SystemExit(code)
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        fail(message)
+    result("PASS", message)
+
+
+def has_control(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def validate_segment(name: str, value: str) -> str:
+    if has_control(value) or not SAFE_SEGMENT_RE.fullmatch(value):
+        fail(f"invalid {name}")
+    return value
+
+
+def validate_channel(value: str) -> str:
+    if value not in CHANNELS:
+        fail("invalid release channel")
+    return value
+
+
+def validate_version(value: str) -> str:
+    if has_control(value) or not VERSION_RE.fullmatch(value):
+        fail("invalid release version")
+    return value
+
+
+def semver_parts(value: str) -> tuple[tuple[int, int, int], list[int | str]]:
+    match = VERSION_RE.fullmatch(value)
+    if not match:
+        fail("invalid release version")
+    core = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    prerelease = match.group(4)
+    if prerelease is None:
+        return core, []
+    identifiers: list[int | str] = []
+    for ident in prerelease.split("."):
+        if ident == "":
+            fail("invalid release version")
+        if ident.isdigit():
+            if len(ident) > 1 and ident.startswith("0"):
+                fail("invalid release version")
+            identifiers.append(int(ident))
+        else:
+            if not re.fullmatch(r"[0-9A-Za-z-]+", ident):
+                fail("invalid release version")
+            identifiers.append(ident)
+    return core, identifiers
+
+
+def compare_semver(left: str, right: str) -> int:
+    left_core, left_pre = semver_parts(left)
+    right_core, right_pre = semver_parts(right)
+    if left_core != right_core:
+        return -1 if left_core < right_core else 1
+    if not left_pre and not right_pre:
+        return 0
+    if not left_pre:
+        return 1
+    if not right_pre:
+        return -1
+    for l_item, r_item in zip(left_pre, right_pre):
+        if l_item == r_item:
+            continue
+        if isinstance(l_item, int) and isinstance(r_item, int):
+            return -1 if l_item < r_item else 1
+        if isinstance(l_item, int):
+            return -1
+        if isinstance(r_item, int):
+            return 1
+        return -1 if l_item < r_item else 1
+    if len(left_pre) == len(right_pre):
+        return 0
+    return -1 if len(left_pre) < len(right_pre) else 1
+
+
+def is_downgrade(target: str, current: str) -> bool:
+    return compare_semver(target, current) < 0
+
+
+def validate_registry(value: str) -> str:
+    if has_control(value) or "/" in value or not REGISTRY_RE.fullmatch(value):
+        fail("invalid registry")
+    return value
+
+
+def validate_path_value(name: str, value: str) -> str:
+    if has_control(value) or "\x00" in value:
+        fail(f"invalid {name}")
+    return value
+
+
+def xdg_dir(kind: str) -> Path:
+    home = Path.home()
+    env_name = {
+        "config": "XDG_CONFIG_HOME",
+        "data": "XDG_DATA_HOME",
+        "cache": "XDG_CACHE_HOME",
+    }[kind]
+    default = {
+        "config": home / ".config",
+        "data": home / ".local" / "share",
+        "cache": home / ".cache",
+    }[kind]
+    return Path(os.environ.get(env_name, default)) / APP
+
+
+def paths() -> dict[str, Path]:
+    config = xdg_dir("config")
+    data = xdg_dir("data")
+    cache = xdg_dir("cache")
+    return {
+        "config": config,
+        "data": data,
+        "cache": cache,
+        "secrets": config / "secrets",
+        "trust": config / "trust",
+        "trusted_minisign_key": config / "trust" / "minisign.pub",
+        "releases": data / "releases",
+        "current_manifest": data / "current-release.json",
+        "previous_manifest": data / "previous-release.json",
+        "compose": data / "docker-compose.yml",
+        "env": config / "connexin.env",
+    }
+
+
+def run(args: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, shell=False, check=False, timeout=timeout)
+
+
+def docker(*args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    return run(["docker", *args], timeout=timeout)
+
+
+def compose_args(*args: str) -> list[str]:
+    p = paths()
+    return ["docker", "compose", "--env-file", str(p["env"]), "-f", str(p["compose"]), *args]
+
+
+def compose(*args: str, timeout: int = 180) -> subprocess.CompletedProcess[str]:
+    return run(compose_args(*args), timeout=timeout)
+
+
+def compose_output(*args: str, timeout: int = 180) -> str:
+    proc = compose(*args, timeout=timeout)
+    return proc.stdout + proc.stderr
+
+
+def ensure_dirs() -> None:
+    p = paths()
+    for key in ("config", "data", "cache", "secrets", "releases"):
+        p[key].mkdir(parents=True, exist_ok=True)
+    p["secrets"].chmod(0o700)
+
+
+def write_private(path: Path, text: str, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+
+
+def canonical_minisign_public_key(text: str) -> str:
+    if len(text.encode("utf-8")) > 4096:
+        fail("Minisign public key file is too large")
+    if has_control(text.replace("\n", "")):
+        fail("Minisign public key contains control characters")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        fail("Minisign public key file is empty")
+    key_lines = [line for line in lines if not line.startswith("untrusted comment:")]
+    require(len(key_lines) == 1, "Minisign public key contains one key line")
+    key = key_lines[0]
+    require(key.startswith("R") and MINISIGN_KEY_RE.fullmatch(key) is not None, "Minisign public key format is valid")
+    if any(line.startswith("trusted comment:") for line in lines):
+        fail("trusted comments are not valid for a Minisign public key file")
+    comments = [line for line in lines if line.startswith("untrusted comment:")]
+    canonical_lines = comments[:1] + [key]
+    return "\n".join(canonical_lines) + "\n"
+
+
+def public_key_fingerprint(canonical_key: str) -> str:
+    return hashlib.sha256(canonical_key.encode("utf-8")).hexdigest()
+
+
+def minisign_public_key_value(canonical_key: str) -> str:
+    key_lines = [line.strip() for line in canonical_key.splitlines() if line.strip() and not line.startswith("untrusted comment:")]
+    if len(key_lines) != 1:
+        fail("trusted Minisign public key is malformed")
+    return key_lines[0]
+
+
+def validate_source_public_key_path(path: Path) -> None:
+    require(path.exists(), "Minisign public key source exists")
+    require(path.is_file(), "Minisign public key source is a regular file")
+    require(not path.is_symlink(), "Minisign public key source is not a symlink")
+    reject_world_writable(path)
+
+
+def validate_stored_public_key_path(path: Path) -> None:
+    require(path.exists(), "trusted Minisign public key exists")
+    require(path.is_file(), "trusted Minisign public key is a regular file")
+    require(not path.is_symlink(), "trusted Minisign public key is not a symlink")
+    mode = stat.S_IMODE(path.stat().st_mode)
+    require(not (mode & 0o022), "trusted Minisign public key is not group- or world-writable")
+
+
+def read_stored_minisign_public_key() -> str | None:
+    path = paths()["trusted_minisign_key"]
+    if not path.exists():
+        return None
+    validate_stored_public_key_path(path)
+    return canonical_minisign_public_key(path.read_text(encoding="utf-8"))
+
+
+def load_trusted_minisign_public_key() -> tuple[str | None, str]:
+    override = os.environ.get("CONNEXIN_TRUSTED_SIGNING_PUBLIC_KEY", "").strip()
+    if override:
+        return canonical_minisign_public_key(override), "environment override"
+    stored = read_stored_minisign_public_key()
+    if stored:
+        return stored, "persistent trust store"
+    return None, "not configured"
+
+
+def enroll_trusted_key(args: argparse.Namespace) -> int:
+    source = Path(validate_path_value("Minisign public key file", args.file)).expanduser()
+    validate_source_public_key_path(source)
+    canonical = canonical_minisign_public_key(source.read_text(encoding="utf-8"))
+    p = paths()
+    p["trust"].mkdir(parents=True, exist_ok=True)
+    p["trust"].chmod(0o700)
+    existing = read_stored_minisign_public_key()
+    fingerprint = public_key_fingerprint(canonical)
+    if existing is not None:
+        if existing == canonical:
+            result("PASS", "trusted Minisign public key already enrolled")
+            result("INFO", f"trusted_key_sha256: {fingerprint}")
+            return 0
+        fail("different trusted Minisign public key is already enrolled; refusing replacement")
+    target = p["trusted_minisign_key"]
+    temp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    try:
+        temp.write_text(canonical, encoding="utf-8")
+        temp.chmod(0o600)
+        os.replace(temp, target)
+        target.chmod(0o600)
+    finally:
+        if temp.exists():
+            temp.unlink()
+    validate_stored_public_key_path(target)
+    result("PASS", "trusted Minisign public key enrolled")
+    result("INFO", f"trusted_key_sha256: {fingerprint}")
+    return 0
+
+
+def trust_status(args: argparse.Namespace) -> int:
+    env_key = os.environ.get("CONNEXIN_TRUSTED_SIGNING_PUBLIC_KEY", "").strip()
+    if env_key:
+        canonical = canonical_minisign_public_key(env_key)
+        result("INFO", "compatibility_override: configured")
+        result("INFO", f"trusted_key_sha256: {public_key_fingerprint(canonical)}")
+        return 0
+    stored = read_stored_minisign_public_key()
+    if stored:
+        result("PASS", "trusted Minisign public key configured")
+        result("INFO", f"trusted_key_sha256: {public_key_fingerprint(stored)}")
+        return 0
+    result("INFO", "trusted Minisign public key not configured")
+    return 1
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_secret(path: Path) -> str:
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        fail(f"secret file cannot be read: {path.name}")
+    if not value:
+        fail(f"secret file is empty: {path.name}")
+    return value
+
+
+def canonical_json(data: dict[str, Any]) -> str:
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
+
+
+def payload_for_integrity(manifest: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in manifest.items() if k not in {"integrity"}}
+
+
+def manifest_checksum(manifest: dict[str, Any]) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json(payload_for_integrity(manifest)).encode("utf-8")).hexdigest()
+
+
+def validate_manifest(manifest: dict[str, Any]) -> None:
+    require(manifest.get("schema_version") == "1.0", "manifest schema version supported")
+    validate_version(str(manifest.get("version", "")))
+    validate_channel(str(manifest.get("channel", "")))
+    edition = str(manifest.get("edition", ""))
+    require(edition in EDITIONS, "manifest edition supported")
+    images = manifest.get("images")
+    require(isinstance(images, dict), "manifest image list exists")
+    require(set(images) == set(SERVICES), "manifest contains required runtime images")
+    for service in SERVICES:
+        item = images[service]
+        require(isinstance(item, dict), f"manifest image entry exists for {service}")
+        ref = str(item.get("ref", ""))
+        digest = str(item.get("digest", ""))
+        require(DIGEST_RE.fullmatch(digest) is not None, f"manifest digest valid for {service}")
+        require(IMAGE_REF_RE.fullmatch(ref) is not None or LOCAL_TAG_RE.fullmatch(ref) is not None, f"manifest image ref is immutable for {service}")
+        require(":latest" not in ref, f"manifest image ref avoids mutable latest for {service}")
+    integrity = manifest.get("integrity", {})
+    require(isinstance(integrity, dict), "manifest integrity block exists")
+    expected = str(integrity.get("sha256", ""))
+    require(DIGEST_RE.fullmatch(expected) is not None, "manifest checksum format valid")
+    require(expected == manifest_checksum(manifest), "manifest checksum matches content")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_signature(path: Path, signature: Path) -> None:
+    key, key_source = load_trusted_minisign_public_key()
+    identity = os.environ.get("CONNEXIN_COSIGN_IDENTITY", "").strip()
+    if shutil.which("minisign") and key:
+        proc = run(["minisign", "-Vm", str(path), "-x", str(signature), "-P", minisign_public_key_value(key)])
+        require(proc.returncode == 0, f"Minisign signature verified for {path.name} using {key_source}")
+        return
+    if key and not shutil.which("minisign"):
+        fail("Minisign trusted key is configured but minisign is not installed")
+    if shutil.which("cosign") and identity:
+        proc = run(["cosign", "verify-blob", "--certificate-identity", identity, "--signature", str(signature), str(path)])
+        require(proc.returncode == 0, f"Cosign signature verified for {path.name}")
+        return
+    fail("signature verification is required; configure Minisign public key or Cosign identity")
+
+
+def reject_world_writable(path: Path) -> None:
+    for current in (path, path.parent):
+        if current.exists():
+            mode = stat.S_IMODE(current.stat().st_mode)
+            require(not (mode & 0o002), f"path is not world-writable: {current}")
+
+
+def safe_extract_tar(tar_path: Path, dest: Path) -> None:
+    reject_world_writable(tar_path)
+    with tarfile.open(tar_path, "r:*") as tar:
+        members = tar.getmembers()
+        require(len(members) <= MAX_BUNDLE_FILES, "bundle file count within limit")
+        total = 0
+        for member in members:
+            name = member.name
+            if name.startswith("/") or ".." in Path(name).parts:
+                fail("bundle archive contains unsafe path")
+            if member.issym() or member.islnk():
+                fail("bundle archive contains link entry")
+            if member.size < 0:
+                fail("bundle archive contains invalid file size")
+            total += member.size
+            if total > MAX_EXTRACTED_BYTES:
+                fail("bundle extracted size exceeds limit")
+        tar.extractall(dest)
+
+
+def extract_bundle_file(bundle_file: Path, dest: Path) -> None:
+    require(bundle_file.exists() and bundle_file.is_file() and not bundle_file.is_symlink(), "bundle file exists and is not a symlink")
+    if bundle_file.name.endswith(".tar.zst"):
+        tmp_tar = dest / "outer.tar"
+        proc = subprocess.run(["zstd", "-dc", str(bundle_file)], stdout=tmp_tar.open("wb"), stderr=subprocess.PIPE, shell=False, check=False, timeout=300)
+        require(proc.returncode == 0, "outer zstd bundle decompressed")
+        safe_extract_tar(tmp_tar, dest)
+        tmp_tar.unlink(missing_ok=True)
+        return
+    safe_extract_tar(bundle_file, dest)
+
+
+def validate_bundle_manifest(manifest: dict[str, Any], bundle_dir: Path, *, require_full: bool = False) -> None:
+    require(manifest.get("schema_version") == BUNDLE_SCHEMA, "signed-bundle manifest schema supported")
+    validate_version(str(manifest.get("version", "")))
+    validate_channel(str(manifest.get("channel", "")))
+    require(manifest.get("edition") in EDITIONS, "signed-bundle edition supported")
+    kind = str(manifest.get("bundle_kind", "full"))
+    require(kind in {"full", "delta"}, "signed-bundle kind supported")
+    artifacts = manifest.get("artifacts")
+    require(isinstance(artifacts, dict), "signed-bundle artifact list exists")
+    if require_full or kind == "full":
+        require(set(artifacts) == set(SERVICES), "full signed-bundle contains required service artifacts")
+    else:
+        require(set(artifacts).issubset(set(SERVICES)) and bool(artifacts), "delta signed-bundle contains changed service artifacts")
+        target_images = manifest.get("target_images")
+        require(isinstance(target_images, dict) and set(target_images) == set(SERVICES), "delta signed-bundle target image map is complete")
+    arch = os.environ.get("CONNEXIN_ARCH", os.uname().machine)
+    for service in SERVICES:
+        item = artifacts[service]
+        require(isinstance(item, dict), f"artifact entry exists for {service}")
+        require(item.get("service") == service, f"artifact service name matches for {service}")
+        require(str(item.get("archive", "")).find("..") == -1 and "/" not in str(item.get("archive", "")), f"artifact path safe for {service}")
+        require(str(item.get("sha256", "")).isalnum() and len(str(item.get("sha256", ""))) == 64, f"artifact sha256 format valid for {service}")
+        require(isinstance(item.get("size_bytes"), int) and item["size_bytes"] >= 0, f"artifact size valid for {service}")
+        require(str(item.get("image_id", "")).startswith("sha256:"), f"artifact image ID recorded for {service}")
+        require(item.get("architecture") in {arch, "amd64", "arm64", "x86_64", "aarch64", "linux-amd64", "linux-arm64"}, f"artifact architecture recorded for {service}")
+        artifact_path = bundle_dir / item["archive"]
+        require(artifact_path.exists(), f"artifact file exists for {service}")
+        require(artifact_path.stat().st_size == item["size_bytes"], f"artifact size matches for {service}")
+        require(sha256_file(artifact_path) == item["sha256"], f"artifact checksum matches for {service}")
+    integrity = manifest.get("integrity", {})
+    require(isinstance(integrity, dict), "signed-bundle manifest integrity block exists")
+    expected = str(integrity.get("sha256", ""))
+    require(DIGEST_RE.fullmatch(expected) is not None, "signed-bundle manifest checksum format valid")
+    require(expected == manifest_checksum(manifest), "signed-bundle manifest checksum matches content")
+
+
+def load_bundle_manifest(bundle_dir: Path) -> dict[str, Any]:
+    manifest_path = bundle_dir / "manifest.json"
+    checksum_path = bundle_dir / "manifest.json.sha256"
+    signature_path = bundle_dir / "manifest.json.minisig"
+    require(manifest_path.exists(), "bundle manifest exists")
+    require(checksum_path.exists(), "bundle manifest checksum exists")
+    expected_line = checksum_path.read_text(encoding="utf-8").split()[0]
+    require(sha256_file(manifest_path) == expected_line, "bundle manifest checksum file matches")
+    if os.environ.get("CONNEXIN_INSECURE_LOCAL_TEST_SIGNATURE") == "1":
+        result("INFO", "insecure local test signature mode enabled")
+    else:
+        require(signature_path.exists(), "bundle manifest signature exists")
+        verify_signature(manifest_path, signature_path)
+    manifest = read_json(manifest_path)
+    validate_bundle_manifest(manifest, bundle_dir)
+    return manifest
+
+
+def registry_manifest_from_bundle(manifest: dict[str, Any]) -> dict[str, Any]:
+    images: dict[str, dict[str, str]] = {}
+    source = manifest.get("target_images") if isinstance(manifest.get("target_images"), dict) else manifest["artifacts"]
+    for service, item in source.items():
+        digest = str(item.get("image_id", "sha256:" + item["sha256"]))
+        if not DIGEST_RE.fullmatch(digest):
+            digest = "sha256:" + item["sha256"]
+        ref = str(item.get("image_tag", f"connexin/{service}:{manifest['version']}-{manifest['channel']}-{manifest['edition']}"))
+        images[service] = {
+            "ref": ref,
+            "digest": digest,
+        }
+    converted = {
+        "schema_version": "1.0",
+        "name": "connexin",
+        "version": manifest["version"],
+        "channel": manifest["channel"],
+        "edition": manifest["edition"],
+        "images": images,
+    }
+    converted["integrity"] = {"sha256": manifest_checksum(converted)}
+    return converted
+
+
+def docker_load_bundle(bundle_dir: Path, manifest: dict[str, Any]) -> None:
+    for service in manifest["artifacts"]:
+        archive = bundle_dir / manifest["artifacts"][service]["archive"]
+        if archive.suffix == ".zst":
+            decompress = subprocess.Popen(["zstd", "-dc", str(archive)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            load = subprocess.run(["docker", "load"], stdin=decompress.stdout, capture_output=True, shell=False, check=False, timeout=300)
+            if decompress.stdout:
+                decompress.stdout.close()
+            decompress.wait(timeout=300)
+            require(decompress.returncode == 0, f"decompressed zstd bundle for {service}")
+            require(load.returncode == 0, f"loaded Docker image bundle for {service}")
+        else:
+            with archive.open("rb") as handle:
+                load = subprocess.run(["docker", "load"], stdin=handle, capture_output=True, shell=False, check=False, timeout=300)
+            require(load.returncode == 0, f"loaded Docker image bundle for {service}")
+        expected = str(manifest["artifacts"][service].get("image_id", ""))
+        tag = str(manifest["artifacts"][service].get("image_tag", ""))
+        if tag and not os.environ.get("CONNEXIN_SKIP_IMAGE_ID_VERIFY"):
+            inspect = docker("image", "inspect", tag, "--format", "{{.Id}}")
+            require(inspect.returncode == 0 and inspect.stdout.strip() == expected, f"loaded image ID matches manifest for {service}")
+
+
+def verify_unchanged_delta_images(manifest: dict[str, Any]) -> None:
+    if manifest.get("bundle_kind") != "delta" or os.environ.get("CONNEXIN_SKIP_IMAGE_ID_VERIFY"):
+        return
+    changed = set(manifest.get("artifacts", {}))
+    target_images = manifest.get("target_images", {})
+    for service in SERVICES:
+        if service in changed:
+            continue
+        item = target_images[service]
+        tag = str(item.get("image_tag", ""))
+        expected = str(item.get("image_id", ""))
+        require(tag and expected.startswith("sha256:"), f"delta unchanged image metadata exists for {service}")
+        inspect = docker("image", "inspect", tag, "--format", "{{.Id}}")
+        require(inspect.returncode == 0 and inspect.stdout.strip() == expected, f"unchanged image ID matches target manifest for {service}")
+
+
+def load_config() -> dict[str, str]:
+    p = paths()
+    if not p["env"].exists():
+        return {}
+    values: dict[str, str] = {}
+    for line in p["env"].read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            values[key] = value
+    return values
+
+
+def write_config(args: argparse.Namespace) -> dict[str, str]:
+    p = paths()
+    registry = validate_registry(args.registry or os.environ.get("CONNEXIN_REGISTRY", "registry.example.invalid"))
+    namespace = validate_segment("image namespace", args.namespace or os.environ.get("CONNEXIN_IMAGE_NAMESPACE", "connexin"))
+    channel = validate_channel(args.channel or os.environ.get("CONNEXIN_RELEASE_CHANNEL", "stable"))
+    version = validate_version(args.version or os.environ.get("CONNEXIN_RELEASE_VERSION", "0.1.1-p2"))
+    node_id = validate_segment("node id", args.node_id or os.environ.get("CONNEXIN_NODE_ID", "connexin-node"))
+    public_url = validate_path_value("public A2A URL", args.public_url or os.environ.get("CONNEXIN_PUBLIC_A2A_URL", "http://127.0.0.1:19090/a2a"))
+    host_port = str(args.port or os.environ.get("CONNEXIN_A2A_HOST_PORT", "19090"))
+    if not host_port.isdigit() or not 1 <= int(host_port) <= 65535:
+        fail("invalid A2A host port")
+    config = {
+        "CONNEXIN_REGISTRY": registry,
+        "CONNEXIN_IMAGE_NAMESPACE": namespace,
+        "CONNEXIN_RELEASE_CHANNEL": channel,
+        "CONNEXIN_RELEASE_VERSION": version,
+        "A2A_EDGE_PROFILE": os.environ.get("A2A_EDGE_PROFILE", "local"),
+        "CONNEXIN_NODE_ID": node_id,
+        "CONNEXIN_PUBLIC_A2A_URL": public_url,
+        "CONNEXIN_A2A_HOST_PORT": host_port,
+        "A2A_EDGE_ALLOWED_TOKEN_FILE": str(p["secrets"] / "a2a_edge_allowed_token"),
+        "A2A_EDGE_FORBIDDEN_TOKEN_FILE": str(p["secrets"] / "a2a_edge_forbidden_token"),
+        "CONNEXIN_GATEWAY_TOKEN_FILE": str(p["secrets"] / "connexin_gateway_token"),
+    }
+    body = "\n".join(f"{key}={value}" for key, value in config.items()) + "\n"
+    write_private(p["env"], body, 0o600)
+    return config
+
+
+def port_available(port: int) -> bool | None:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1)
+            return sock.connect_ex(("127.0.0.1", port)) != 0
+    except PermissionError:
+        return None
+
+
+def docker_mode() -> str:
+    info = docker("info", "--format", "json")
+    if info.returncode != 0:
+        return "unknown"
+    try:
+        data = json.loads(info.stdout)
+    except json.JSONDecodeError:
+        return "unknown"
+    options = [str(item).lower() for item in data.get("SecurityOptions", [])]
+    if data.get("Rootless") or any("rootless" in item for item in options):
+        return "rootless"
+    return "rootful-or-unspecified"
+
+
+def preflight(port: int) -> None:
+    require(shutil.which("docker") is not None, "docker command exists")
+    require(docker("version").returncode == 0, "Docker daemon reachable")
+    require(docker("compose", "version").returncode == 0, "Docker Compose available")
+    result("INFO", f"Docker mode: {docker_mode()}")
+    available = port_available(port)
+    if available is None:
+        result("INFO", f"loopback port check unavailable in current sandbox: {port}")
+    else:
+        require(available, f"loopback port available: {port}")
+
+
+def http_json(url: str, *, method: str = "GET", token: str | None = None, body: dict[str, Any] | None = None, timeout: int = 10) -> tuple[int, dict[str, Any]]:
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    if url.endswith("/a2a"):
+        headers["A2A-Version"] = "1.0"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(1024 * 1024)
+            parsed = json.loads(raw.decode("utf-8")) if raw else {}
+            return response.status, parsed
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(1024 * 1024)
+        try:
+            parsed = json.loads(raw.decode("utf-8")) if raw else {}
+        except json.JSONDecodeError:
+            parsed = {}
+        return exc.code, parsed
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError):
+        return 0, {}
+
+
+def external_edge_base_url() -> str:
+    cfg = load_config()
+    port = cfg.get("CONNEXIN_A2A_HOST_PORT", os.environ.get("CONNEXIN_A2A_HOST_PORT", "19090"))
+    if not str(port).isdigit():
+        fail("invalid configured A2A host port")
+    return f"http://127.0.0.1:{port}"
+
+
+def service_statuses() -> dict[str, str]:
+    proc = compose("ps", "--format", "json")
+    statuses: dict[str, str] = {}
+    if proc.returncode != 0:
+        return statuses
+    text = proc.stdout.strip()
+    if not text:
+        return statuses
+    try:
+        parsed = json.loads(text)
+        entries = parsed if isinstance(parsed, list) else [parsed]
+    except json.JSONDecodeError:
+        entries = []
+        for line in text.splitlines():
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        service = str(item.get("Service") or item.get("Name") or "")
+        state = str(item.get("State") or item.get("Status") or "")
+        if service:
+            statuses[service] = state
+    return statuses
+
+
+def bounded_diagnostics() -> None:
+    ps = compose_output("ps", timeout=60)
+    if ps:
+        result("INFO", "sanitized compose status follows")
+        sys.stdout.write(ps[:4000])
+    for service in ("external_edge", "gateway", "message_bus", "worker", "reviewer"):
+        logs = compose_output("logs", "--no-color", "--tail", "30", service, timeout=60)
+        if logs:
+            result("INFO", f"sanitized recent logs for {service}")
+            sanitized = re.sub(r"Bearer [A-Za-z0-9._~+/=-]+", "Bearer <redacted>", logs)
+            sys.stdout.write(sanitized[-4000:])
+
+
+def wait_for_runtime_ready(timeout_seconds: int = 60) -> None:
+    required = {"external_edge", "gateway", "message_bus", "worker", "reviewer"}
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        statuses = service_statuses()
+        running = {service for service, state in statuses.items() if "running" in state.lower()}
+        exited = {service: state for service, state in statuses.items() if service in required and ("exit" in state.lower() or "dead" in state.lower())}
+        if exited:
+            fail(f"runtime service exited before readiness: {', '.join(sorted(exited))}")
+        if required.issubset(running):
+            status, body = http_json(f"{external_edge_base_url()}/.well-known/agent-card.json")
+            if status == 200 and body.get("name"):
+                result("PASS", "all runtime services are running and external Agent Card is ready")
+                return
+        time.sleep(2)
+    bounded_diagnostics()
+    compose("down")
+    fail("runtime services did not become ready; deployment stopped with data preserved")
+
+
+def a2a_request_payload() -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": "connexin-verify",
+        "method": "SendMessage",
+        "params": {
+            "metadata": {"skill": "ticket_triage"},
+            "message": {
+                "role": "ROLE_USER",
+                "messageId": "connexin-verify-message",
+                "metadata": {"skill": "ticket_triage"},
+                "parts": [
+                    {
+                        "data": {
+                            "title": "Login locked",
+                            "description": "User cannot log in after password reset and account is locked.",
+                            "category": "account_access",
+                        },
+                        "mediaType": "application/json",
+                    }
+                ],
+            },
+        },
+    }
+
+
+def find_first_key(data: Any, key_names: set[str]) -> str | None:
+    if isinstance(data, dict):
+        for key, value in data.items():
+            normalized = str(key).replace("-", "_").lower()
+            if normalized in key_names and isinstance(value, str) and value:
+                return value
+        for value in data.values():
+            found = find_first_key(value, key_names)
+            if found:
+                return found
+    elif isinstance(data, list):
+        for item in data:
+            found = find_first_key(item, key_names)
+            if found:
+                return found
+    return None
+
+
+def get_nested(data: Any, path: list[str]) -> Any:
+    current = data
+    for key in path:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return current
+
+
+def connexin_trace_task(data: dict[str, Any]) -> tuple[str | None, str | None]:
+    candidates = [
+        get_nested(data, ["result", "task", "metadata", "connexin"]),
+        get_nested(data, ["result", "task", "metadata", "identifier_mapping"]),
+        get_nested(data, ["result", "task", "artifacts", "0"]),
+    ]
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            trace = candidate.get("trace_id") or candidate.get("connexin_trace_id")
+            task = candidate.get("task_id") or candidate.get("connexin_task_id")
+            if isinstance(trace, str) and isinstance(task, str):
+                return trace, task
+    return (
+        find_first_key(data, {"connexin_trace_id", "trace_id"}),
+        find_first_key(data, {"connexin_task_id", "task_id"}),
+    )
+
+
+def ledger_contains_workflow(trace_id: str, task_id: str) -> bool:
+    script = (
+        "import json,sys; "
+        "trace=sys.argv[1]; task=sys.argv[2]; "
+        "types={'ticket_triage_request','ticket_triage_draft','ticket_triage_result'}; seen=set(); "
+        "path='/app/logs/message_ledger.jsonl'; "
+        "fh=open(path, encoding='utf-8'); "
+        "\nfor line in fh:\n"
+        "    try:\n"
+        "        e=json.loads(line)\n"
+        "    except Exception:\n"
+        "        continue\n"
+        "    if e.get('trace_id') == trace and e.get('task_id') == task and e.get('status') == 'delivered':\n"
+        "        seen.add(e.get('message_type'))\n"
+        "print('PASS' if types <= seen else 'FAIL')\n"
+    )
+    proc = compose("exec", "-T", "message_bus", "python3", "-c", script, trace_id, task_id, timeout=60)
+    return proc.returncode == 0 and "PASS" in proc.stdout
+
+
+def registry_auth_check(config: dict[str, str], insecure_local: bool) -> None:
+    if insecure_local:
+        result("INFO", "insecure local manifest mode enabled for offline test only")
+        return
+    proc = docker("login", config["CONNEXIN_REGISTRY"], "--help")
+    require(proc.returncode == 0, "registry client command available")
+    result("INFO", "registry authentication must be configured outside Connexin files")
+
+
+def fetch_manifest(config: dict[str, str], args: argparse.Namespace) -> dict[str, Any]:
+    local = os.environ.get("CONNEXIN_INSECURE_LOCAL_MANIFEST") or getattr(args, "manifest", None)
+    if local:
+        path = Path(validate_path_value("local manifest path", local))
+        manifest = read_json(path)
+        validate_manifest(manifest)
+        return manifest
+    fail("no release manifest source configured; set private registry integration or CONNEXIN_INSECURE_LOCAL_MANIFEST for offline tests")
+
+
+def pull_images(manifest: dict[str, Any], insecure_skip_pull: bool) -> None:
+    if insecure_skip_pull:
+        result("INFO", "image pulls skipped in explicit insecure local test mode")
+        return
+    for service in SERVICES:
+        ref = manifest["images"][service]["ref"]
+        proc = docker("pull", ref, timeout=600)
+        require(proc.returncode == 0, f"pulled image for {service}")
+
+
+def generate_secrets() -> None:
+    p = paths()
+    for name in ("a2a_edge_allowed_token", "a2a_edge_forbidden_token", "connexin_gateway_token"):
+        path = p["secrets"] / name
+        if not path.exists():
+            write_private(path, secrets.token_urlsafe(48) + "\n", 0o640)
+        else:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if mode not in {0o640, 0o440}:
+                path.chmod(0o640)
+    result("PASS", "deployment-local secrets exist with private permissions")
+
+
+def compose_yaml(manifest: dict[str, Any]) -> str:
+    images = {SERVICE_TO_COMPOSE[k]: v["ref"] for k, v in manifest["images"].items()}
+    return f"""name: ${{COMPOSE_PROJECT_NAME:-connexin-runtime}}
+
+services:
+  external_edge:
+    image: {images['external_edge']}
+    user: "10001:0"
+    environment:
+      A2A_EDGE_PROFILE: ${{A2A_EDGE_PROFILE:-local}}
+      CONNEXIN_RELEASE_VERSION: ${{CONNEXIN_RELEASE_VERSION:-{manifest['version']}}}
+      A2A_PUBLIC_URL: ${{CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}}
+      A2A_EDGE_PUBLIC_URL: ${{CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}}
+      A2A_ALLOWED_REMOTE_CARD_URLS: ${{CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}}
+      A2A_EDGE_MAX_REQUEST_BYTES: ${{A2A_EDGE_MAX_REQUEST_BYTES:-16384}}
+      A2A_EDGE_ALLOWED_TOKEN_FILE: /run/secrets/a2a_edge_allowed_token
+      A2A_EDGE_FORBIDDEN_TOKEN_FILE: /run/secrets/a2a_edge_forbidden_token
+      CONNEXIN_GATEWAY_TOKEN_FILE: /run/secrets/connexin_gateway_token
+      CONNEXIN_GATEWAY_A2A_URL: http://gateway:8080/a2a
+    secrets:
+      - a2a_edge_allowed_token
+      - a2a_edge_forbidden_token
+      - connexin_gateway_token
+    ports:
+      - "127.0.0.1:${{CONNEXIN_A2A_HOST_PORT:-19090}}:8080"
+    mem_limit: ${{EDGE_MEM_LIMIT:-256m}}
+    cpus: ${{EDGE_CPUS:-0.50}}
+    pids_limit: ${{EDGE_PIDS_LIMIT:-128}}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [edge_net]
+    depends_on: [gateway]
+
+  gateway:
+    image: {images['gateway']}
+    user: "10001:0"
+    environment:
+      CONNEXIN_GATEWAY_TOKEN_FILE: /run/secrets/connexin_gateway_token
+      CONNEXIN_NODE_ID: ${{CONNEXIN_NODE_ID:-connexin-node}}
+      CONNEXIN_RELEASE_VERSION: ${{CONNEXIN_RELEASE_VERSION:-{manifest['version']}}}
+      CONNEXIN_PUBLIC_A2A_URL: ${{CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}}
+    secrets:
+      - connexin_gateway_token
+    mem_limit: ${{GATEWAY_MEM_LIMIT:-256m}}
+    cpus: ${{GATEWAY_CPUS:-0.50}}
+    pids_limit: ${{GATEWAY_PIDS_LIMIT:-128}}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [edge_net, gateway_net]
+    depends_on:
+      message_bus:
+        condition: service_started
+
+  message_bus_volume_init:
+    image: {images['message_bus']}
+    user: "0:0"
+    command: ["python3", "-c", "import os; os.makedirs('/app/logs', exist_ok=True); path='/app/logs/message_ledger.jsonl'; open(path, 'a').close(); os.chmod('/app/logs', 0o770); os.chmod(path, 0o660)"]
+    volumes:
+      - message_bus_ledger:/app/logs
+    network_mode: none
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE, FOWNER]
+
+  message_bus:
+    image: {images['message_bus']}
+    user: "10001:0"
+    volumes:
+      - message_bus_ledger:/app/logs
+    mem_limit: ${{MESSAGE_BUS_MEM_LIMIT:-512m}}
+    cpus: ${{MESSAGE_BUS_CPUS:-1.00}}
+    pids_limit: ${{MESSAGE_BUS_PIDS_LIMIT:-256}}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [gateway_net, alpha_net, beta_net]
+    depends_on:
+      message_bus_volume_init:
+        condition: service_completed_successfully
+
+  worker:
+    image: {images['worker']}
+    user: "10001:0"
+    mem_limit: ${{WORKER_MEM_LIMIT:-256m}}
+    cpus: ${{WORKER_CPUS:-0.50}}
+    pids_limit: ${{WORKER_PIDS_LIMIT:-128}}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [alpha_net]
+    depends_on: [message_bus]
+
+  reviewer:
+    image: {images['reviewer']}
+    user: "10001:0"
+    mem_limit: ${{REVIEWER_MEM_LIMIT:-256m}}
+    cpus: ${{REVIEWER_CPUS:-0.50}}
+    pids_limit: ${{REVIEWER_PIDS_LIMIT:-128}}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [beta_net]
+    depends_on: [message_bus]
+
+secrets:
+  a2a_edge_allowed_token:
+    file: ${{A2A_EDGE_ALLOWED_TOKEN_FILE:?set A2A_EDGE_ALLOWED_TOKEN_FILE}}
+  a2a_edge_forbidden_token:
+    file: ${{A2A_EDGE_FORBIDDEN_TOKEN_FILE:?set A2A_EDGE_FORBIDDEN_TOKEN_FILE}}
+  connexin_gateway_token:
+    file: ${{CONNEXIN_GATEWAY_TOKEN_FILE:?set CONNEXIN_GATEWAY_TOKEN_FILE}}
+
+volumes:
+  message_bus_ledger:
+
+networks:
+  edge_net:
+  gateway_net:
+  alpha_net:
+  beta_net:
+"""
+
+
+def write_release_state(manifest: dict[str, Any], *, save_previous: bool = True) -> None:
+    p = paths()
+    if save_previous and p["current_manifest"].exists():
+        shutil.copy2(p["current_manifest"], p["previous_manifest"])
+    version_path = p["releases"] / f"{manifest['version']}.json"
+    write_private(version_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n", 0o600)
+    shutil.copy2(version_path, p["current_manifest"])
+    write_private(p["compose"], compose_yaml(manifest), 0o600)
+
+
+def install(args: argparse.Namespace) -> int:
+    ensure_dirs()
+    config = write_config(args)
+    preflight(int(config["CONNEXIN_A2A_HOST_PORT"]))
+    bundle_source = getattr(args, "bundle", None) or getattr(args, "bundle_dir", None)
+    if bundle_source:
+        temp_ctx = tempfile.TemporaryDirectory(prefix="connexin-offline-bundle-") if getattr(args, "bundle", None) else None
+        bundle_dir = Path(temp_ctx.name) if temp_ctx else Path(validate_path_value("bundle directory", args.bundle_dir)).resolve()
+        if getattr(args, "bundle", None):
+            extract_bundle_file(Path(validate_path_value("bundle file", args.bundle)).resolve(), bundle_dir)
+        else:
+            require(bundle_dir.is_dir() and not bundle_dir.is_symlink(), "offline bundle directory exists")
+            reject_world_writable(bundle_dir)
+        manifest = load_bundle_manifest(bundle_dir)
+        validate_bundle_manifest(manifest, bundle_dir, require_full=True)
+        require(manifest.get("bundle_kind", "full") == "full", "install requires a full release bundle")
+        docker_load_bundle(bundle_dir, manifest)
+        generate_secrets()
+        write_release_state(registry_manifest_from_bundle(manifest))
+        result("INFO", "offline signed-bundle installation cannot be remotely revoked")
+        result("PASS", f"installed signed bundle {manifest['version']}")
+        if temp_ctx:
+            temp_ctx.cleanup()
+        if args.start:
+            return start(args)
+        result("INFO", "deployment prepared but not started")
+        return 0
+    if not getattr(args, "manifest", None):
+        fail("offline-signed-bundle mode requires --bundle FILE or --bundle-dir DIRECTORY")
+    insecure = bool(os.environ.get("CONNEXIN_INSECURE_LOCAL_MANIFEST") or args.manifest)
+    registry_auth_check(config, insecure)
+    manifest = fetch_manifest(config, args)
+    pull_images(manifest, bool(os.environ.get("CONNEXIN_INSECURE_SKIP_PULL")))
+    generate_secrets()
+    write_release_state(manifest)
+    require("build:" not in paths()["compose"].read_text(encoding="utf-8"), "recipient Compose has no source build contexts")
+    result("PASS", f"installed Connexin {manifest['version']} for channel {manifest['channel']}")
+    if args.start:
+        return start(args)
+    result("INFO", "deployment prepared but not started")
+    return 0
+
+
+def start(args: argparse.Namespace) -> int:
+    if not paths()["compose"].exists():
+        fail("deployment is not installed")
+    proc = compose("up", "-d")
+    if proc.returncode != 0:
+        bounded_diagnostics()
+        compose("down")
+        fail("Compose start failed; deployment stopped with data preserved")
+    result("PASS", "Compose accepted deployment start request")
+    if os.environ.get("CONNEXIN_INSECURE_SKIP_LIVE_READINESS") == "1":
+        result("INFO", "live readiness skipped in explicit local test mode")
+        return 0
+    wait_for_runtime_ready()
+    result("PASS", "deployment started and verified ready")
+    return 0
+
+
+def stop(args: argparse.Namespace) -> int:
+    if not paths()["compose"].exists():
+        fail("deployment is not installed")
+    proc = compose("down")
+    require(proc.returncode == 0, "deployment stopped with data preserved")
+    return 0
+
+
+def status(args: argparse.Namespace) -> int:
+    if not paths()["compose"].exists():
+        fail("deployment is not installed")
+    proc = compose("ps")
+    sys.stdout.write(proc.stdout)
+    return proc.returncode
+
+
+def current_version() -> str:
+    p = paths()
+    if not p["current_manifest"].exists():
+        return "not-installed"
+    return str(read_json(p["current_manifest"]).get("version", "unknown"))
+
+
+def version_cmd(args: argparse.Namespace) -> int:
+    print(f"connexin-cli: {CLI_VERSION}")
+    print(f"installed-release: {current_version()}")
+    key, source = load_trusted_minisign_public_key()
+    if key:
+        print(f"trusted-minisign-key: {public_key_fingerprint(key)} ({source})")
+    else:
+        print("trusted-minisign-key: not-configured")
+    return 0
+
+
+def verify(args: argparse.Namespace) -> int:
+    p = paths()
+    if os.environ.get("CONNEXIN_TEST_FORCE_VERIFY_FAIL"):
+        fail("forced verification failure for rollback testing")
+    require(p["current_manifest"].exists(), "current release manifest exists")
+    manifest = read_json(p["current_manifest"])
+    validate_manifest(manifest)
+    compose_file_body = p["compose"].read_text(encoding="utf-8")
+    require("build:" not in compose_file_body, "recipient Compose has no source build contexts")
+    require(":latest" not in compose_file_body, "recipient Compose avoids mutable latest tags")
+    require(
+        all("@sha256:" in manifest["images"][svc]["ref"] or LOCAL_TAG_RE.fullmatch(manifest["images"][svc]["ref"]) for svc in SERVICES),
+        "all runtime image refs are immutable",
+    )
+    for path_key in ("A2A_EDGE_ALLOWED_TOKEN_FILE", "A2A_EDGE_FORBIDDEN_TOKEN_FILE", "CONNEXIN_GATEWAY_TOKEN_FILE"):
+        secret_path = Path(load_config().get(path_key, ""))
+        require(secret_path.exists(), f"secret exists for {path_key}")
+        mode = stat.S_IMODE(secret_path.stat().st_mode)
+        require(secret_path.is_file() and not secret_path.is_symlink(), f"secret is regular file for {path_key}")
+        require(mode in {0o640, 0o440}, f"secret mode private for {path_key}")
+    config = compose("config", "--quiet")
+    require(config.returncode == 0, "Compose configuration validates")
+    compose_file_text = paths()["compose"].read_text(encoding="utf-8")
+    compose_text_rendered = compose_output("config")
+    combined_compose_text = compose_file_text + "\n" + compose_text_rendered
+    require("CONNEXIN_GATEWAY_TOKEN=" not in combined_compose_text, "gateway token is not set as a direct environment value")
+    require("CONNEXIN_GATEWAY_TOKEN_FILE: /run/secrets/connexin_gateway_token" in combined_compose_text, "gateway consumes gateway token through secret file")
+    require(combined_compose_text.count("connexin_gateway_token") >= 4, "external_edge and gateway share the same gateway secret source")
+    require("A2A_EDGE_PROFILE: ${A2A_EDGE_PROFILE:-local}" in compose_file_text or "A2A_EDGE_PROFILE: local" in compose_text_rendered, "loopback deployment uses local A2A edge profile")
+
+    statuses = service_statuses()
+    required_services = {"external_edge", "gateway", "message_bus", "worker", "reviewer"}
+    if required_services.issubset(set(statuses)):
+        running = {service for service, state in statuses.items() if "running" in state.lower()}
+        require(required_services.issubset(running), "required runtime services are running")
+        base_url = external_edge_base_url()
+        status, card = http_json(f"{base_url}/.well-known/agent-card.json")
+        require(status == 200 and card.get("name"), "live Agent Card discovery succeeds")
+        require(str(card.get("version", "")) not in {"", "0.1.0"}, "Agent Card reports release-compatible version metadata")
+        missing_status, _ = http_json(f"{base_url}/a2a", method="POST", body=a2a_request_payload())
+        require(missing_status == 401, "missing external Bearer token returns 401")
+        cfg = load_config()
+        forbidden_token = read_secret(Path(cfg.get("A2A_EDGE_FORBIDDEN_TOKEN_FILE", "")))
+        allowed_token = read_secret(Path(cfg.get("A2A_EDGE_ALLOWED_TOKEN_FILE", "")))
+        forbidden_status, _ = http_json(f"{base_url}/a2a", method="POST", token=forbidden_token, body=a2a_request_payload(), timeout=20)
+        require(forbidden_status == 403, "forbidden external Bearer token returns 403")
+        valid_status, valid_body = http_json(f"{base_url}/a2a", method="POST", token=allowed_token, body=a2a_request_payload(), timeout=45)
+        require(valid_status == 200, "valid official A2A SendMessage request returns HTTP 200")
+        require("completed" in json.dumps(valid_body).lower(), "valid A2A request returns completed status")
+        serialized = json.dumps(valid_body)
+        require("trace" in serialized.lower() and "task" in serialized.lower(), "valid A2A response includes trace/task metadata")
+        trace_id, task_id = connexin_trace_task(valid_body)
+        require(bool(trace_id and task_id), "valid A2A response exposes Connexin trace/task identifiers")
+        require(ledger_contains_workflow(str(trace_id), str(task_id)), "Message Bus ledger contains completed workflow trace/task")
+    else:
+        result("INFO", "live verification skipped because runtime services are not running")
+    result("PASS", "Connexin distribution verification completed")
+    return 0
+
+
+def update(args: argparse.Namespace) -> int:
+    p = paths()
+    require(p["current_manifest"].exists(), "current release exists before update")
+    old = read_json(p["current_manifest"])
+    bundle_source = getattr(args, "bundle", None) or getattr(args, "bundle_dir", None)
+    if bundle_source:
+        temp_ctx = tempfile.TemporaryDirectory(prefix="connexin-offline-update-") if getattr(args, "bundle", None) else None
+        bundle_dir = Path(temp_ctx.name) if temp_ctx else Path(validate_path_value("bundle directory", args.bundle_dir)).resolve()
+        if getattr(args, "bundle", None):
+            extract_bundle_file(Path(validate_path_value("bundle file", args.bundle)).resolve(), bundle_dir)
+        else:
+            require(bundle_dir.is_dir() and not bundle_dir.is_symlink(), "offline update bundle directory exists")
+            reject_world_writable(bundle_dir)
+        bundle_manifest = load_bundle_manifest(bundle_dir)
+        kind = bundle_manifest.get("bundle_kind", "full")
+        if kind == "delta":
+            require(str(bundle_manifest.get("base_version", "")) == str(old.get("version")), "delta base version matches installed version")
+        if is_downgrade(str(bundle_manifest.get("version")), str(old.get("version"))):
+            fail("downgrade rejected; use rollback for previous verified releases")
+        previous_compose = p["compose"].read_text(encoding="utf-8") if p["compose"].exists() else ""
+        previous_manifest_text = p["previous_manifest"].read_text(encoding="utf-8") if p["previous_manifest"].exists() else None
+        shutil.copy2(p["current_manifest"], p["previous_manifest"])
+        try:
+            verify_unchanged_delta_images(bundle_manifest)
+            docker_load_bundle(bundle_dir, bundle_manifest)
+            write_release_state(registry_manifest_from_bundle(bundle_manifest), save_previous=False)
+            verify(args)
+        except SystemExit:
+            write_private(p["compose"], previous_compose, 0o600)
+            write_private(p["current_manifest"], json.dumps(old, indent=2, sort_keys=True) + "\n", 0o600)
+            if previous_manifest_text is not None:
+                write_private(p["previous_manifest"], previous_manifest_text, 0o600)
+            result("PASS", "automatic rollback applied after failed offline update")
+            raise
+        finally:
+            if temp_ctx:
+                temp_ctx.cleanup()
+        result("PASS", f"offline update applied from {old['version']} to {bundle_manifest['version']}")
+        return 0
+    if not getattr(args, "manifest", None):
+        fail("offline-signed-bundle mode requires update --bundle FILE or --bundle-dir DIRECTORY")
+    new = fetch_manifest(load_config(), args)
+    if new["version"] == old["version"]:
+        result("INFO", "selected release is already installed")
+        return 0
+    if is_downgrade(str(new.get("version")), str(old.get("version"))):
+        fail("downgrade rejected; use rollback for previous verified releases")
+    pull_images(new, bool(os.environ.get("CONNEXIN_INSECURE_SKIP_PULL")))
+    previous_compose = p["compose"].read_text(encoding="utf-8") if p["compose"].exists() else ""
+    previous_manifest_text = p["previous_manifest"].read_text(encoding="utf-8") if p["previous_manifest"].exists() else None
+    shutil.copy2(p["current_manifest"], p["previous_manifest"])
+    try:
+        write_release_state(new, save_previous=False)
+        verify(args)
+    except SystemExit:
+        write_private(p["compose"], previous_compose, 0o600)
+        write_private(p["current_manifest"], json.dumps(old, indent=2, sort_keys=True) + "\n", 0o600)
+        if previous_manifest_text is not None:
+            write_private(p["previous_manifest"], previous_manifest_text, 0o600)
+        elif p["previous_manifest"].exists():
+            p["previous_manifest"].unlink()
+        result("PASS", "automatic rollback applied after failed update")
+        raise
+    result("PASS", f"updated from {old['version']} to {new['version']}")
+    return 0
+
+
+def rollback(args: argparse.Namespace) -> int:
+    p = paths()
+    if not p["previous_manifest"].exists():
+        fail("no verified previous release exists")
+    previous = read_json(p["previous_manifest"])
+    validate_manifest(previous)
+    write_private(p["compose"], compose_yaml(previous), 0o600)
+    shutil.copy2(p["previous_manifest"], p["current_manifest"])
+    verify(args)
+    result("PASS", f"rolled back to {previous['version']}")
+    return 0
+
+
+def doctor(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    result("INFO", "distribution_mode: offline-signed-bundle")
+    preflight(int(cfg.get("CONNEXIN_A2A_HOST_PORT", os.environ.get("CONNEXIN_A2A_HOST_PORT", "19090"))))
+    verify(args) if paths()["current_manifest"].exists() else result("INFO", "deployment not installed")
+    result("PASS", "doctor checks completed")
+    return 0
+
+
+def inspect_bundle(args: argparse.Namespace) -> int:
+    bundle_source = getattr(args, "bundle", None) or getattr(args, "bundle_dir", None)
+    if not bundle_source:
+        fail("inspect-bundle requires --bundle FILE or --bundle-dir DIRECTORY")
+    temp_ctx = tempfile.TemporaryDirectory(prefix="connexin-inspect-bundle-") if getattr(args, "bundle", None) else None
+    bundle_dir = Path(temp_ctx.name) if temp_ctx else Path(validate_path_value("bundle directory", args.bundle_dir)).resolve()
+    if getattr(args, "bundle", None):
+        extract_bundle_file(Path(validate_path_value("bundle file", args.bundle)).resolve(), bundle_dir)
+    else:
+        require(bundle_dir.is_dir() and not bundle_dir.is_symlink(), "bundle directory exists")
+        reject_world_writable(bundle_dir)
+    manifest = load_bundle_manifest(bundle_dir)
+    summary = {
+        "version": manifest["version"],
+        "channel": manifest["channel"],
+        "edition": manifest["edition"],
+        "bundle_kind": manifest.get("bundle_kind", "full"),
+        "services": sorted(manifest["artifacts"].keys()),
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    if temp_ctx:
+        temp_ctx.cleanup()
+    return 0
+
+
+def uninstall(args: argparse.Namespace) -> int:
+    p = paths()
+    if p["compose"].exists():
+        compose("down")
+    if args.delete_data:
+        prompt = "DELETE Connexin configuration, secrets, and data? type DELETE: "
+        if input(prompt) != "DELETE":
+            fail("destructive uninstall not confirmed")
+        shutil.rmtree(p["config"], ignore_errors=True)
+        shutil.rmtree(p["data"], ignore_errors=True)
+        shutil.rmtree(p["cache"], ignore_errors=True)
+        result("PASS", "deployment files removed after explicit confirmation")
+    else:
+        result("PASS", "deployment stopped; data preserved")
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="connexin", description="Secure Connexin distribution CLI")
+    sub = p.add_subparsers(dest="command")
+    install_p = sub.add_parser("install")
+    install_p.add_argument("--start", action="store_true")
+    install_p.add_argument("--registry")
+    install_p.add_argument("--namespace")
+    install_p.add_argument("--channel", choices=sorted(CHANNELS))
+    install_p.add_argument("--version")
+    install_p.add_argument("--node-id")
+    install_p.add_argument("--public-url")
+    install_p.add_argument("--port", type=int)
+    install_p.add_argument("--manifest", help="explicit insecure local manifest for offline tests only")
+    install_p.add_argument("--bundle-dir", help="trusted signed bundle directory for offline installation")
+    install_p.add_argument("--bundle", help="trusted signed outer bundle archive for offline installation")
+    update_p = sub.add_parser("update")
+    update_p.add_argument("--manifest", help="explicit insecure local manifest for offline tests only")
+    update_p.add_argument("--bundle-dir", help="trusted signed bundle directory for offline update")
+    update_p.add_argument("--bundle", help="trusted signed outer bundle archive for offline update")
+    sub.add_parser("start")
+    sub.add_parser("stop")
+    sub.add_parser("status")
+    sub.add_parser("verify")
+    sub.add_parser("rollback")
+    sub.add_parser("version")
+    sub.add_parser("doctor")
+    trust_key_p = sub.add_parser("trust-key")
+    trust_key_p.add_argument("--file", required=True)
+    sub.add_parser("trust-status")
+    inspect_p = sub.add_parser("inspect-bundle")
+    inspect_p.add_argument("--bundle-dir")
+    inspect_p.add_argument("--bundle")
+    uninstall_p = sub.add_parser("uninstall")
+    uninstall_p.add_argument("--delete-data", action="store_true")
+    sub.add_parser("help")
+    return p
+
+
+def main() -> int:
+    p = parser()
+    args = p.parse_args()
+    if args.command in {None, "help"}:
+        p.print_help()
+        return 0
+    return {
+        "install": install,
+        "start": start,
+        "stop": stop,
+        "status": status,
+        "verify": verify,
+        "update": update,
+        "rollback": rollback,
+        "version": version_cmd,
+        "doctor": doctor,
+        "trust-key": enroll_trusted_key,
+        "trust-status": trust_status,
+        "uninstall": uninstall,
+        "inspect-bundle": inspect_bundle,
+    }[args.command](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

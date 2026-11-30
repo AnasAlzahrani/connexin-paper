@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-communication-mvp.local/contracts/message.v1.json",
+  "title": "Message v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "message_id",
+    "nonce",
+    "timestamp",
+    "idempotency_key",
+    "sender",
+    "receiver",
+    "message_type",
+    "task_id",
+    "payload"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "message.v1"
+    },
+    "message_id": {
+      "type": "string",
+      "pattern": "^msg_[0-9a-f]+$"
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^nonce_[0-9a-f]+$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^idem_.+"
+    },
+    "sender": {
+      "type": "string",
+      "enum": [
+        "ui",
+        "coordinator",
+        "analytics",
+        "reviewer"
+      ]
+    },
+    "receiver": {
+      "type": "string",
+      "enum": [
+        "ui",
+        "coordinator",
+        "analytics",
+        "reviewer"
+      ]
+    },
+    "message_type": {
+      "type": "string",
+      "enum": [
+        "task.ack",
+        "task.submit",
+        "task.received",
+        "analytics.request",
+        "review.request",
+        "review.result",
+        "task.result"
+      ]
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^task_[0-9a-f]+$"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "in_reply_to": {
+      "type": "string",
+      "pattern": "^msg_[0-9a-f]+$"
+    }
+  }
+}

@@ -1,0 +1,94 @@
+name: connexin-a2a-local-simulation
+services:
+  worker_device:
+    build: ./a2a_experiment
+    hostname: connexin-worker-local
+    environment:
+      A2A_AGENT_NAME: connexin-worker-local
+      A2A_AGENT_ROLE: local_simulation_worker_probe
+      A2A_PORT: '19081'
+      A2A_AGENT_TOKEN: ${A2A_WORKER_LOCAL_TOKEN:?set A2A_WORKER_LOCAL_TOKEN}
+      A2A_ALLOWED_SENDERS: connexin-reviewer-local
+      A2A_ALLOWED_RECEIVERS: connexin-reviewer-local
+      A2A_PEER_NAME: connexin-reviewer-local
+      A2A_PEER_URL: http://10.241.1.254:18080/route/reviewer/a2a
+      A2A_PEER_TOKEN: ${A2A_REVIEWER_LOCAL_TOKEN:?set A2A_REVIEWER_LOCAL_TOKEN}
+      A2A_PUBLIC_URL: http://10.241.1.254:18080/route/worker/a2a
+    tmpfs:
+    - /tmp
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      worker_local_net:
+        ipv4_address: 10.241.1.10
+    image: sha256:b47c27ee0c9b419381025771d8c1e77d6bc9bfbb7e3752100f5565418da2fc2b
+  reviewer_device:
+    build: ./a2a_experiment
+    hostname: connexin-reviewer-local
+    environment:
+      A2A_AGENT_NAME: connexin-reviewer-local
+      A2A_AGENT_ROLE: local_simulation_reviewer_probe
+      A2A_PORT: '19082'
+      A2A_AGENT_TOKEN: ${A2A_REVIEWER_LOCAL_TOKEN:?set A2A_REVIEWER_LOCAL_TOKEN}
+      A2A_ALLOWED_SENDERS: connexin-worker-local
+      A2A_ALLOWED_RECEIVERS: connexin-worker-local
+      A2A_PEER_NAME: connexin-worker-local
+      A2A_PEER_URL: http://10.241.2.254:18080/route/worker/a2a
+      A2A_PEER_TOKEN: ${A2A_WORKER_LOCAL_TOKEN:?set A2A_WORKER_LOCAL_TOKEN}
+      A2A_PUBLIC_URL: http://10.241.2.254:18080/route/reviewer/a2a
+    tmpfs:
+    - /tmp
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      reviewer_local_net:
+        ipv4_address: 10.241.2.10
+    image: sha256:fabee79f20fca182846ff236b578620da1f1d1e923e25738f04c6f5a5510c733
+  transport_router:
+    build: ./a2a_local
+    hostname: connexin-a2a-local-router
+    environment:
+      ROUTER_PORT: '18080'
+      WORKER_AGENT_NAME: connexin-worker-local
+      WORKER_AGENT_URL: http://10.241.1.10:19081
+      REVIEWER_AGENT_NAME: connexin-reviewer-local
+      REVIEWER_AGENT_URL: http://10.241.2.10:19082
+    tmpfs:
+    - /tmp
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      worker_local_net:
+        ipv4_address: 10.241.1.254
+      reviewer_local_net:
+        ipv4_address: 10.241.2.254
+    image: sha256:41875b33161b427f23f807a384669f15349bf7a23eb4d65a412615c5270cd8a8
+networks:
+  worker_local_net:
+    driver: bridge
+    ipam:
+      config:
+      - subnet: 10.241.1.0/24
+  reviewer_local_net:
+    driver: bridge
+    ipam:
+      config:
+      - subnet: 10.241.2.0/24

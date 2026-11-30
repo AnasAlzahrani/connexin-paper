@@ -1,0 +1,17 @@
+NETWORK ID     NAME                                                      DRIVER    SCOPE
+ecd899391c9e   agent-env_agent_network                                   bridge    local
+98481a18c229   agent-isolation-sandbox_alpha_net                         bridge    local
+b6d5adadd0de   agent-isolation-sandbox_beta_net                          bridge    local
+f361fad3a565   agent-isolation-sandbox_gateway_net                       bridge    local
+6591f3dedb62   bridge                                                    bridge    local
+f5bbd43e4f3f   connexin-a2a-connexin-integration_connexin_a2a_peer_net   bridge    local
+a53266709da0   connexin-a2a-external-edge_a2a_external_edge_net          bridge    local
+7f05c22cd38e   connexin-a2a-local-simulation_reviewer_local_net          bridge    local
+95aeac5ef7ba   connexin-a2a-local-simulation_worker_local_net            bridge    local
+bcdad0b31ec3   connexin-luna-lab_bus_gateway_net                         bridge    local
+5cd9b95fa301   connexin-luna-lab_bus_reviewer_net                        bridge    local
+b187098c0904   connexin-luna-lab_bus_worker_net                          bridge    local
+e41b28974d51   connexin-luna-lab_edge_net                                bridge    local
+e7121e413415   connexin-luna-lab_gateway_net                             bridge    local
+a05f862700f7   host                                                      host      local
+414ed4354c94   none                                                      null      local

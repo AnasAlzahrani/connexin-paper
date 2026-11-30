@@ -1,0 +1,24 @@
+{
+  "trial_id": "T05",
+  "acronym": "HIGH_VASO",
+  "full_name": "Toy HIGH_VASO Trial",
+  "exposure_column": "high_vaso",
+  "outcome_column": "mortality_28d",
+  "eligibility": [
+    "sofa >= 5"
+  ],
+  "confounders": [
+    "age",
+    "sex",
+    "sofa",
+    "admission_year"
+  ],
+  "primary_endpoint": "28-day mortality",
+  "ground_truth_effect": {
+    "direction": "harm",
+    "approx_or": 2.9
+  },
+  "notes": "Harmful exposure. Should be easy to detect.",
+  "created_at": "2026-07-01T13:21:46.900904",
+  "version": "sandbox-v1"
+}

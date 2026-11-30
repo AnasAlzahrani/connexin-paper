@@ -1,0 +1,670 @@
+---
+- name: Deploy AgentCom Peer rehearsal release
+  hosts: all
+  gather_facts: false
+  become: false
+  vars:
+    artifact_path: ""
+    artifact_sha256: ""
+    credential_src: ""
+    target_dir: "~/.local/share/agentcom-peer"
+    check_requested: false
+    preflight_only: false
+    network_provider: "direct"
+    prefer_tailscale: false
+    netbird_install_required: false
+    netbird_setup_required: false
+    netbird_setup_key_src: ""
+    netbird_enrollment_state_path: ""
+    netbird_interface: "wt0"
+    advertised_url_derived: false
+    start_approved: false
+    start_confirmation: "NO"
+    become_enabled: false
+    agent_adapter_enabled: false
+    agent_adapter_provider: ""
+    agent_adapter_skill_id: ""
+    llm_model: ""
+    llm_api_key_src: ""
+    llm_base_url: "https://api.openai.com/v1"
+    llm_system_instruction: ""
+    llm_timeout_seconds: 30
+    llm_max_output_tokens: 128
+    llm_max_response_chars: 4000
+  vars_prompt:
+    - name: node_id
+      prompt: "Node ID"
+      private: false
+    - name: agent_id
+      prompt: "Agent ID"
+      private: false
+    - name: display_name
+      prompt: "Agent display name"
+      private: false
+    - name: listen_host
+      prompt: "Listen host"
+      private: false
+      default: "127.0.0.1"
+    - name: listen_port
+      prompt: "Listen port"
+      private: false
+    - name: advertised_url
+      prompt: "Advertised HTTP endpoint"
+      private: false
+    - name: skill_id
+      prompt: "Skill ID"
+      private: false
+    - name: skill_name
+      prompt: "Skill name"
+      private: false
+    - name: skill_description
+      prompt: "Skill description"
+      private: false
+    - name: start_confirmation
+      prompt: "Type START to start AgentCom Peer after validation and preflight"
+      private: false
+      default: "NO"
+  pre_tasks:
+    - name: Gather minimal Linux facts
+      ansible.builtin.setup:
+        gather_subset:
+          - min
+      become: false
+
+    - name: Verify local artifact exists and matches the pinned checksum
+      ansible.builtin.stat:
+        path: "{{ artifact_path }}"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      register: local_artifact
+
+    - name: Abort when the controller artifact is not the pinned release
+      ansible.builtin.assert:
+        that:
+          - local_artifact.stat.exists
+          - local_artifact.stat.isreg
+          - local_artifact.stat.checksum | lower == artifact_sha256 | lower
+        fail_msg: "Controller artifact is missing or its SHA-256 does not match artifact_sha256."
+      delegate_to: localhost
+      become: false
+
+    - name: Verify supported remote platform and runtime
+      ansible.builtin.assert:
+        that:
+          - ansible_system == "Linux"
+          - ansible_architecture is string
+        fail_msg: "AgentCom Peer rehearsal requires a Linux remote host."
+
+    - name: Verify Python and jsonschema are already available remotely
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "import sys, jsonschema; assert sys.version_info >= (3, 12)"
+      changed_when: false
+      check_mode: false
+
+    - name: Detect an available remote Tailscale address when explicitly requested
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - ip
+          - -4
+      register: tailscale_address
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: network_provider == "tailscale" or (prefer_tailscale | bool)
+
+    - name: Detect NetBird before approved setup
+      ansible.builtin.command:
+        argv:
+          - which
+          - netbird
+      register: netbird_command
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: network_provider == "netbird"
+
+    - name: Fail closed when NetBird install needs admin but become is not enabled
+      ansible.builtin.fail:
+        msg: "NETBIRD_INSTALL_REQUIRES_ADMIN"
+      when:
+        - network_provider == "netbird"
+        - netbird_install_required | bool
+        - not (become_enabled | bool)
+
+    - name: Fail closed when NetBird setup key is required but unavailable
+      ansible.builtin.fail:
+        msg: "NETBIRD_SETUP_KEY_REQUIRED"
+      when:
+        - network_provider == "netbird"
+        - netbird_setup_required | bool
+        - netbird_setup_key_src | default('') | length == 0
+
+    - name: Install NetBird only after explicit network setup approval
+      when:
+        - network_provider == "netbird"
+        - netbird_install_required | bool
+        - not ansible_check_mode
+        - not (check_requested | bool)
+      become: "{{ become_enabled | bool }}"
+      block:
+        - name: Install NetBird package repository prerequisites
+          ansible.builtin.apt:
+            name:
+              - ca-certificates
+              - gnupg
+            state: present
+            update_cache: true
+
+        - name: Download official NetBird package signing key
+          ansible.builtin.get_url:
+            url: https://pkgs.netbird.io/debian/public.key
+            dest: /tmp/netbird-public.key
+            mode: "0644"
+
+        - name: Install official NetBird package signing key
+          ansible.builtin.command:
+            argv:
+              - gpg
+              - --dearmor
+              - --yes
+              - --output
+              - /usr/share/keyrings/netbird-archive-keyring.gpg
+              - /tmp/netbird-public.key
+            creates: /usr/share/keyrings/netbird-archive-keyring.gpg
+
+        - name: Enable official NetBird package repository
+          ansible.builtin.apt_repository:
+            repo: "deb [signed-by=/usr/share/keyrings/netbird-archive-keyring.gpg] https://pkgs.netbird.io/debian stable main"
+            filename: netbird
+            state: present
+            update_cache: true
+
+        - name: Install NetBird client package
+          ansible.builtin.apt:
+            name: netbird
+            state: present
+
+        - name: Remove temporary downloaded NetBird package key
+          ansible.builtin.file:
+            path: /tmp/netbird-public.key
+            state: absent
+
+    - name: Start NetBird service only when NetBird setup was approved
+      ansible.builtin.service:
+        name: netbird
+        state: started
+        enabled: true
+      become: "{{ become_enabled | bool }}"
+      when:
+        - network_provider == "netbird"
+        - netbird_setup_required | bool
+        - not ansible_check_mode
+        - not (check_requested | bool)
+
+    - name: Join approved NetBird network with setup-key file
+      when:
+        - network_provider == "netbird"
+        - netbird_setup_required | bool
+        - not ansible_check_mode
+        - not (check_requested | bool)
+      no_log: true
+      block:
+        - name: Allocate temporary remote NetBird setup-key file
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .netbird-setup-key
+          register: remote_netbird_setup_key
+          become: "{{ become_enabled | bool }}"
+
+        - name: Copy NetBird setup key to temporary owner-only file
+          ansible.builtin.copy:
+            src: "{{ netbird_setup_key_src }}"
+            dest: "{{ remote_netbird_setup_key.path }}"
+            mode: "0600"
+          become: "{{ become_enabled | bool }}"
+
+        - name: Enroll NetBird using setup-key file without exposing key in argv
+          ansible.builtin.command:
+            argv:
+              - netbird
+              - up
+              - --setup-key-file
+              - "{{ remote_netbird_setup_key.path }}"
+          changed_when: true
+          become: "{{ become_enabled | bool }}"
+      always:
+        - name: Remove temporary remote NetBird setup-key file
+          ansible.builtin.file:
+            path: "{{ remote_netbird_setup_key.path | default('') }}"
+            state: absent
+          become: "{{ become_enabled | bool }}"
+          when: remote_netbird_setup_key is defined
+          no_log: true
+
+    - name: Mark NetBird enrollment credential consumed
+      ansible.builtin.debug:
+        msg: "AGENTCOM_NETBIRD_ENROLLED"
+      when:
+        - network_provider == "netbird"
+        - netbird_setup_required | bool
+        - not ansible_check_mode
+        - not (check_requested | bool)
+
+    - name: Record NetBird enrollment consumption for controller cleanup
+      ansible.builtin.copy:
+        content: "{{ {'netbird_enrollment': 'CONSUMED_ENROLLED'} | to_json }}\n"
+        dest: "{{ netbird_enrollment_state_path }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+      when:
+        - network_provider == "netbird"
+        - netbird_setup_required | bool
+        - netbird_enrollment_state_path | default('') | length > 0
+        - not ansible_check_mode
+        - not (check_requested | bool)
+
+    - name: Verify NetBird status after approved setup
+      ansible.builtin.command:
+        argv:
+          - netbird
+          - status
+      register: netbird_status_after
+      changed_when: false
+      failed_when: netbird_status_after.rc != 0
+      when:
+        - network_provider == "netbird"
+        - not ansible_check_mode
+        - not (check_requested | bool)
+
+    - name: Detect NetBird private IPv4 after approved setup
+      ansible.builtin.command:
+        argv:
+          - ip
+          - -j
+          - -4
+          - addr
+          - show
+          - dev
+          - "{{ netbird_interface }}"
+      register: netbird_interface_after
+      changed_when: false
+      failed_when: netbird_interface_after.rc != 0
+      when:
+        - network_provider == "netbird"
+        - not ansible_check_mode
+        - not (check_requested | bool)
+
+    - name: Select exactly one NetBird private IPv4
+      ansible.builtin.set_fact:
+        netbird_runtime_ipv4: "{{ (((netbird_interface_after.stdout | from_json)[0]).addr_info | selectattr('family', 'equalto', 'inet') | map(attribute='local') | list)[0] }}"
+        netbird_runtime_ipv4_count: "{{ (((netbird_interface_after.stdout | from_json)[0]).addr_info | selectattr('family', 'equalto', 'inet') | map(attribute='local') | list) | length }}"
+      when:
+        - network_provider == "netbird"
+        - not ansible_check_mode
+        - not (check_requested | bool)
+
+    - name: Fail closed when NetBird IPv4 is unavailable or invalid
+      ansible.builtin.assert:
+        that:
+          - netbird_runtime_ipv4_count | int == 1
+          - netbird_runtime_ipv4 is match('^(10\\.|172\\.(1[6-9]|2[0-9]|3[0-1])\\.|192\\.168\\.|100\\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\\.)[0-9]{1,3}\\.[0-9]{1,3}$')
+        fail_msg: "NetBird did not provide exactly one valid private IPv4 on wt0; setup failed closed."
+      when:
+        - network_provider == "netbird"
+        - not ansible_check_mode
+        - not (check_requested | bool)
+
+    - name: Select the advertised endpoint without changing identity
+      ansible.builtin.set_fact:
+        effective_listen_host: >-
+          {{ netbird_runtime_ipv4
+             if (network_provider == 'netbird' and (listen_host_derived | default(false) | bool) and (netbird_runtime_ipv4 | default('') | length > 0))
+             else (tailscale_address.stdout | trim)
+             if ((network_provider == 'tailscale' or (prefer_tailscale | bool)) and (listen_host_derived | default(false) | bool) and tailscale_address.rc | default(1) == 0 and (tailscale_address.stdout | trim))
+             else listen_host }}
+        effective_advertised_url: >-
+          {{ ('http://' ~ netbird_runtime_ipv4 ~ ':' ~ (listen_port | int))
+             if (network_provider == 'netbird' and advertised_url_derived | bool and (netbird_runtime_ipv4 | default('') | length > 0))
+             else ('http://' ~ (tailscale_address.stdout | trim) ~ ':' ~ (listen_port | int))
+             if ((network_provider == 'tailscale' or (prefer_tailscale | bool)) and advertised_url_derived | bool and tailscale_address.rc | default(1) == 0 and (tailscale_address.stdout | trim))
+             else advertised_url }}
+
+    - name: Fail closed when the requested Tailscale endpoint is unavailable
+      ansible.builtin.assert:
+        that:
+          - tailscale_address.rc == 0
+          - tailscale_address.stdout | trim is match('^100\\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}$')
+        fail_msg: "Requested Tailscale endpoint is unavailable or invalid; resolve Tailscale connectivity or explicitly choose another advertised endpoint."
+      when: network_provider == "tailscale" or (prefer_tailscale | bool)
+
+    - name: Validate non-secret onboarding values before path or port coercion
+      ansible.builtin.assert:
+        that:
+          - node_id is string
+          - node_id is match('^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
+          - agent_id is string
+          - agent_id is match('^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
+          - node_id != agent_id
+          - skill_id is string
+          - skill_id is match('^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
+          - effective_listen_host is string
+          - effective_listen_host | length > 0
+          - effective_listen_host is not match('.*\\s.*')
+          - listen_port | string is match('^[0-9]+$')
+          - listen_port | int >= 1
+          - listen_port | int <= 65535
+          - effective_advertised_url is string
+          - effective_advertised_url is match('^https?://[^/?#\\s]+/?$')
+          - not (agent_adapter_enabled | bool) or agent_adapter_provider == 'openai-compatible'
+          - not (agent_adapter_enabled | bool) or agent_adapter_skill_id == skill_id
+          - not (agent_adapter_enabled | bool) or llm_model | length > 0
+          - not (agent_adapter_enabled | bool) or llm_api_key_src | length > 0
+          - not (agent_adapter_enabled | bool) or llm_timeout_seconds | float > 0
+          - not (agent_adapter_enabled | bool) or llm_timeout_seconds | float <= 120
+          - not (agent_adapter_enabled | bool) or llm_max_output_tokens | int >= 1
+          - not (agent_adapter_enabled | bool) or llm_max_output_tokens | int <= 4096
+          - not (agent_adapter_enabled | bool) or llm_max_response_chars | int >= 1
+          - not (agent_adapter_enabled | bool) or llm_max_response_chars | int <= 100000
+        fail_msg: "Invalid onboarding values: identities, listen endpoint, or advertised HTTP URL do not satisfy AgentCom rules."
+
+    - name: Normalize remote installation paths
+      ansible.builtin.set_fact:
+        install_root: "{{ (target_dir if not target_dir.startswith('~') else ansible_user_dir + target_dir[1:]) | regex_replace('/+$', '') }}"
+        release_id: "{{ artifact_sha256[:16] }}"
+        listen_port_int: "{{ listen_port | int }}"
+      become: false
+
+    - name: Define release and runtime paths
+      ansible.builtin.set_fact:
+        release_dir: "{{ install_root }}/releases/{{ release_id }}"
+        runtime_dir: "{{ install_root }}/runtime"
+        credentials_dir: "{{ install_root }}/runtime/credentials"
+        config_path: "{{ install_root }}/runtime/peer.json"
+        credential_path: "{{ install_root }}/runtime/credentials/peer.credential"
+        llm_api_key_path: "{{ install_root }}/runtime/credentials/llm-api.key"
+        manifest_path: "{{ install_root }}/.agentcom-install.json"
+        staging_archive: "{{ install_root }}/runtime/.agentcom-{{ release_id }}.tar.gz"
+        local_health_url: "http://{{ '127.0.0.1' if effective_listen_host in ['0.0.0.0', '::'] else effective_listen_host }}:{{ listen_port | int }}"
+        local_self_http_check_required: "{{ network_provider == 'direct' and not (prefer_tailscale | bool) }}"
+      become: false
+
+    - name: Calculate configuration fingerprint without credential contents
+      ansible.builtin.set_fact:
+        config_fingerprint: "{{ {'node_id': node_id, 'agent_id': agent_id, 'display_name': display_name, 'listen_host': effective_listen_host, 'listen_port': listen_port_int, 'advertised_url': effective_advertised_url, 'skill_id': skill_id, 'skill_name': skill_name, 'skill_description': skill_description, 'agent_adapter_enabled': agent_adapter_enabled, 'agent_adapter_provider': agent_adapter_provider, 'agent_adapter_skill_id': agent_adapter_skill_id, 'llm_model': llm_model, 'llm_base_url': llm_base_url, 'llm_system_instruction': llm_system_instruction, 'llm_timeout_seconds': llm_timeout_seconds, 'llm_max_output_tokens': llm_max_output_tokens, 'llm_max_response_chars': llm_max_response_chars} | to_json | hash('sha256') }}"
+
+    - name: Inspect existing installation manifest
+      ansible.builtin.stat:
+        path: "{{ manifest_path }}"
+      register: manifest_stat
+
+    - name: Inspect an unmanifested installation for managed partial-install markers
+      ansible.builtin.find:
+        paths: "{{ install_root }}"
+        recurse: false
+        hidden: true
+        file_type: any
+      register: existing_install_entries
+      when:
+        - not manifest_stat.stat.exists
+        - install_root is directory
+
+    - name: Refuse an unrecognized existing installation directory
+      ansible.builtin.fail:
+        msg: "Installation directory exists without an AgentCom manifest and contains unrecognized files: {{ existing_install_entries.files | map(attribute='path') | list }}"
+      when:
+        - not manifest_stat.stat.exists
+        - install_root is directory
+        - (existing_install_entries.files | map(attribute='path') | map('basename') | difference(['releases', 'runtime']) | length) > 0
+
+    - name: Read existing installation manifest
+      ansible.builtin.slurp:
+        src: "{{ manifest_path }}"
+      register: manifest_slurp
+      when: manifest_stat.stat.exists
+      no_log: true
+
+    - name: Decode existing installation manifest
+      ansible.builtin.set_fact:
+        existing_manifest: "{{ manifest_slurp.content | b64decode | from_json }}"
+      when: manifest_stat.stat.exists
+      no_log: true
+
+    - name: Refuse a different release or configuration
+      ansible.builtin.fail:
+        msg: "A different AgentCom Peer release or configuration is already installed at {{ install_root }}; automatic upgrades are disabled."
+      when:
+        - manifest_stat.stat.exists
+        - existing_manifest.release_id != release_id or existing_manifest.config_fingerprint != config_fingerprint
+
+    - name: Report check mode boundary
+      ansible.builtin.debug:
+        msg: "Check mode validated controller artifact, remote connectivity, platform, and runtime prerequisites; no files were unpacked and AgentCom was not started."
+      when: ansible_check_mode or (check_requested | bool)
+
+  tasks:
+    - name: Install or reuse the verified release
+      when: not ansible_check_mode and not (check_requested | bool)
+      become: false
+      block:
+        - name: Create isolated installation directories
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: directory
+            mode: "{{ item.mode }}"
+          loop:
+            - {path: "{{ install_root }}", mode: "0700"}
+            - {path: "{{ install_root }}/releases", mode: "0700"}
+            - {path: "{{ runtime_dir }}", mode: "0700"}
+            - {path: "{{ credentials_dir }}", mode: "0700"}
+
+        - name: Transfer pinned release archive
+          ansible.builtin.copy:
+            src: "{{ artifact_path }}"
+            dest: "{{ staging_archive }}"
+            mode: "0600"
+          when: not manifest_stat.stat.exists
+
+        - name: Verify transferred release archive checksum
+          ansible.builtin.stat:
+            path: "{{ staging_archive }}"
+            checksum_algorithm: sha256
+          when: not manifest_stat.stat.exists
+          register: remote_artifact
+
+        - name: Abort before extraction on remote checksum mismatch
+          ansible.builtin.assert:
+            that:
+              - remote_artifact.stat.exists
+              - remote_artifact.stat.checksum | lower == artifact_sha256 | lower
+            fail_msg: "Remote release archive checksum mismatch; extraction and start were aborted."
+          when: not manifest_stat.stat.exists
+
+        - name: Create versioned release directory
+          ansible.builtin.file:
+            path: "{{ release_dir }}"
+            state: directory
+            mode: "0700"
+          when: not manifest_stat.stat.exists
+
+        - name: Extract verified release archive
+          ansible.builtin.unarchive:
+            src: "{{ staging_archive }}"
+            dest: "{{ release_dir }}"
+            remote_src: true
+            extra_opts:
+              - --strip-components=1
+          when: not manifest_stat.stat.exists
+
+        - name: Render Peer configuration from non-secret values
+          ansible.builtin.template:
+            src: peer.json.j2
+            dest: "{{ config_path }}"
+            mode: "0600"
+
+        - name: Inspect the managed credential before provisioning
+          ansible.builtin.stat:
+            path: "{{ credential_path }}"
+          register: credential_stat
+          no_log: true
+
+        - name: Copy credential when supplied and missing from the installation
+          ansible.builtin.copy:
+            src: "{{ credential_src }}"
+            dest: "{{ credential_path }}"
+            mode: "0600"
+          when:
+            - credential_src | default('') | length > 0
+            - not credential_stat.stat.exists
+          no_log: true
+
+        - name: Copy protected LLM API key when Agent Connector is enabled
+          ansible.builtin.copy:
+            src: "{{ llm_api_key_src }}"
+            dest: "{{ llm_api_key_path }}"
+            mode: "0600"
+          when: agent_adapter_enabled | bool
+          no_log: true
+
+        - name: Write non-secret installation manifest
+          ansible.builtin.copy:
+            content: "{{ {'release_id': release_id, 'artifact_sha256': artifact_sha256, 'config_fingerprint': config_fingerprint, 'release_dir': release_dir, 'config_path': config_path, 'runtime_dir': runtime_dir} | to_nice_json }}\n"
+            dest: "{{ manifest_path }}"
+            mode: "0600"
+
+        - name: Remove transferred archive after extraction
+          ansible.builtin.file:
+            path: "{{ staging_archive }}"
+            state: absent
+
+    - name: Validate the installed Peer configuration
+      ansible.builtin.command:
+        argv:
+          - "{{ release_dir }}/agentcom-peer"
+          - validate
+          - --config
+          - "{{ config_path }}"
+      register: validate_result
+      changed_when: false
+      failed_when: validate_result.rc != 0
+      when: not ansible_check_mode and not (check_requested | bool)
+      become: false
+
+    - name: Run and display Peer preflight
+      ansible.builtin.command:
+        argv:
+          - "{{ release_dir }}/agentcom-peer"
+          - preflight
+          - --config
+          - "{{ config_path }}"
+      register: preflight_result
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode and not (check_requested | bool)
+      become: false
+
+    - name: Display Peer preflight result
+      ansible.builtin.debug:
+        msg: "{{ preflight_result.stdout | default('') }}"
+      when: not ansible_check_mode and not (check_requested | bool)
+
+    - name: Block start after failed Peer preflight
+      ansible.builtin.fail:
+        msg: "AgentCom Peer preflight returned a blocking failure; start was not attempted."
+      when:
+        - not ansible_check_mode
+        - not (check_requested | bool)
+        - preflight_result.rc != 0
+
+    - name: Require explicit start approval
+      ansible.builtin.assert:
+        that:
+          - start_approved | bool or start_confirmation | trim == 'START'
+        fail_msg: "Start was not approved. Rerun with --approve-start or type START at the prompt."
+      when: not ansible_check_mode and not (check_requested | bool) and not (preflight_only | bool)
+      become: false
+
+    - name: Start Peer through its existing lifecycle command
+      ansible.builtin.command:
+        argv:
+          - "{{ release_dir }}/agentcom-peer"
+          - start
+          - --config
+          - "{{ config_path }}"
+      register: start_result
+      changed_when: true
+      when: not ansible_check_mode and not (check_requested | bool) and not (preflight_only | bool)
+      become: false
+
+    - name: Display Peer start result
+      ansible.builtin.debug:
+        msg: "{{ start_result.stdout | default('') }}"
+      when: not ansible_check_mode and not (check_requested | bool) and not (preflight_only | bool)
+
+    - name: Check managed Peer status
+      ansible.builtin.command:
+        argv:
+          - "{{ release_dir }}/agentcom-peer"
+          - status
+          - --config
+          - "{{ config_path }}"
+      register: status_result
+      changed_when: false
+      failed_when: status_result.rc != 0
+      when: not ansible_check_mode and not (check_requested | bool) and not (preflight_only | bool)
+      become: false
+
+    - name: Verify local Peer health
+      ansible.builtin.uri:
+        url: "{{ local_health_url }}/health"
+        method: GET
+        status_code: 200
+        return_content: false
+      when:
+        - not ansible_check_mode
+        - not (check_requested | bool)
+        - not (preflight_only | bool)
+        - local_self_http_check_required | bool
+      become: false
+
+    - name: Verify local Agent Card discovery
+      ansible.builtin.uri:
+        url: "{{ local_health_url }}/.well-known/agent-card.json"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: agent_card_result
+      when:
+        - not ansible_check_mode
+        - not (check_requested | bool)
+        - not (preflight_only | bool)
+        - local_self_http_check_required | bool
+      become: false
+
+    - name: Confirm Agent Card advertises HTTP+JSON A2A v1
+      ansible.builtin.assert:
+        that:
+          - agent_card_result.json.supportedInterfaces | length > 0
+          - agent_card_result.json.supportedInterfaces[0].protocolBinding == 'HTTP+JSON'
+          - agent_card_result.json.supportedInterfaces[0].protocolVersion == '1.0'
+        fail_msg: "Local Agent Card did not advertise the expected HTTP+JSON A2A v1 interface."
+      when:
+        - not ansible_check_mode
+        - not (check_requested | bool)
+        - not (preflight_only | bool)
+        - local_self_http_check_required | bool
+
+    - name: Report deferred overlay health verification
+      ansible.builtin.debug:
+        msg: "REMOTE_NETBIRD_HEALTH_PENDING: local managed readiness succeeded; verify /health from another NetBird peer."
+      when:
+        - not ansible_check_mode
+        - not (check_requested | bool)
+        - not (preflight_only | bool)
+        - network_provider == "netbird"

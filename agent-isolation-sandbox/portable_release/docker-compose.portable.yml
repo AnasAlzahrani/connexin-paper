@@ -1,0 +1,178 @@
+name: ${COMPOSE_PROJECT_NAME:-connexin-portable}
+
+services:
+  external_edge:
+    build:
+      context: ./a2a_external_edge
+      dockerfile: Dockerfile
+    environment:
+      A2A_EDGE_PROFILE: ${A2A_EDGE_PROFILE:-external}
+      A2A_PUBLIC_URL: ${CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}
+      A2A_EDGE_PUBLIC_URL: ${CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}
+      A2A_ALLOWED_REMOTE_CARD_URLS: http://external_edge:8080/.well-known/agent-card.json,${CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}
+      A2A_EDGE_MAX_REQUEST_BYTES: ${A2A_EDGE_MAX_REQUEST_BYTES:-16384}
+      A2A_EDGE_ALLOWED_TOKEN_FILE: /run/secrets/a2a_edge_allowed_token
+      A2A_EDGE_FORBIDDEN_TOKEN_FILE: /run/secrets/a2a_edge_forbidden_token
+      CONNEXIN_GATEWAY_TOKEN_FILE: /run/secrets/connexin_gateway_token
+      CONNEXIN_GATEWAY_A2A_URL: http://gateway:8080/a2a
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    user: "10001:0"
+    secrets:
+      - a2a_edge_allowed_token
+      - a2a_edge_forbidden_token
+      - connexin_gateway_token
+    ports:
+      - "127.0.0.1:${CONNEXIN_A2A_HOST_PORT:-19090}:8080"
+    mem_limit: ${EDGE_MEM_LIMIT:-256m}
+    cpus: ${EDGE_CPUS:-0.50}
+    pids_limit: ${EDGE_PIDS_LIMIT:-128}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - edge_net
+    depends_on:
+      - gateway
+
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    environment:
+      CONNEXIN_GATEWAY_TOKEN_FILE: /run/secrets/connexin_gateway_token
+      CONNEXIN_NODE_ID: ${CONNEXIN_NODE_ID:-connexin-node}
+      CONNEXIN_PUBLIC_A2A_URL: ${CONNEXIN_PUBLIC_A2A_URL:?set CONNEXIN_PUBLIC_A2A_URL}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    user: "10001:0"
+    secrets:
+      - connexin_gateway_token
+    mem_limit: ${GATEWAY_MEM_LIMIT:-256m}
+    cpus: ${GATEWAY_CPUS:-0.50}
+    pids_limit: ${GATEWAY_PIDS_LIMIT:-128}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - edge_net
+      - gateway_net
+    depends_on:
+      message_bus:
+        condition: service_started
+
+  message_bus_volume_init:
+    image: python:3.12-slim
+    user: "0:0"
+    command:
+      - python3
+      - -c
+      - "import os; os.makedirs('/app/logs', exist_ok=True); path='/app/logs/message_ledger.jsonl'; open(path, 'a').close(); os.chmod('/app/logs', 0o770); os.chmod(path, 0o660)"
+    volumes:
+      - message_bus_ledger:/app/logs
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+      - FOWNER
+    network_mode: none
+
+  message_bus:
+    build:
+      context: .
+      dockerfile: message_bus/Dockerfile
+    user: "10001:0"
+    volumes:
+      - message_bus_ledger:/app/logs
+    mem_limit: ${MESSAGE_BUS_MEM_LIMIT:-512m}
+    cpus: ${MESSAGE_BUS_CPUS:-1.00}
+    pids_limit: ${MESSAGE_BUS_PIDS_LIMIT:-256}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - gateway_net
+      - alpha_net
+      - beta_net
+    depends_on:
+      message_bus_volume_init:
+        condition: service_completed_successfully
+
+  worker:
+    build:
+      context: ./agent_alpha
+      dockerfile: Dockerfile
+    user: "10001:0"
+    mem_limit: ${WORKER_MEM_LIMIT:-256m}
+    cpus: ${WORKER_CPUS:-0.50}
+    pids_limit: ${WORKER_PIDS_LIMIT:-128}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - alpha_net
+    depends_on:
+      - message_bus
+
+  reviewer:
+    build:
+      context: ./agent_beta
+      dockerfile: Dockerfile
+    user: "10001:0"
+    mem_limit: ${REVIEWER_MEM_LIMIT:-256m}
+    cpus: ${REVIEWER_CPUS:-0.50}
+    pids_limit: ${REVIEWER_PIDS_LIMIT:-128}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - beta_net
+    depends_on:
+      - message_bus
+
+secrets:
+  a2a_edge_allowed_token:
+    file: ${A2A_EDGE_ALLOWED_TOKEN_FILE:-./secrets/a2a_edge_allowed_token}
+  a2a_edge_forbidden_token:
+    file: ${A2A_EDGE_FORBIDDEN_TOKEN_FILE:-./secrets/a2a_edge_forbidden_token}
+  connexin_gateway_token:
+    file: ${CONNEXIN_GATEWAY_TOKEN_FILE:-./secrets/connexin_gateway_token}
+
+volumes:
+  message_bus_ledger:
+
+networks:
+  edge_net:
+    driver: bridge
+  gateway_net:
+    driver: bridge
+  alpha_net:
+    driver: bridge
+  beta_net:
+    driver: bridge

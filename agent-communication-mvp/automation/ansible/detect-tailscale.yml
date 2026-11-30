@@ -1,0 +1,40 @@
+---
+- name: Detect remote Tailscale endpoint for AgentCom rehearsal
+  hosts: all
+  gather_facts: false
+  vars:
+    tailscale_output_path: ""
+  tasks:
+    - name: Query the remote Tailscale IPv4 address
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - ip
+          - -4
+      register: tailscale_result
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Fail closed when Tailscale IPv4 is unavailable
+      ansible.builtin.assert:
+        that:
+          - tailscale_result.rc == 0
+          - tailscale_result.stdout | trim is match('^100\\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}$')
+        fail_msg: "Remote Tailscale IPv4 detection failed; resolve Tailscale connectivity or explicitly choose another advertised endpoint."
+
+    - name: Require a controller output path for machine-readable discovery
+      ansible.builtin.assert:
+        that:
+          - tailscale_output_path is string
+          - tailscale_output_path | length > 0
+        fail_msg: "Tailscale discovery requires a controller output path."
+
+    - name: Write machine-readable Tailscale discovery result on the controller
+      ansible.builtin.copy:
+        content: "{{ {'tailscale_ipv4': tailscale_result.stdout | trim} | to_json }}\n"
+        dest: "{{ tailscale_output_path }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+      no_log: true

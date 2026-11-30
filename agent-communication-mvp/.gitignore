@@ -1,0 +1,64 @@
+.env
+.env.*
+!.env.example
+
+# Secrets, tokens, and credentials
+*secret*
+*secrets*
+*token*
+*tokens*
+*apikey*
+*api_key*
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+
+# SQLite runtime state
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Logs, tunnels, and process files
+*.log
+*.pid
+runtime/
+tunnel/
+*.tunnel
+
+# Python generated files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Temporary files and generated artifacts
+tmp/
+temp/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Local virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Release archives and local Ansible helper output
+*.tar
+*.tar.gz
+automation/ansible/inventory*
+automation/ansible/*report*

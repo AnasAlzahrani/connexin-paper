@@ -1,0 +1,23 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+COPY requirements-agentcom-peer.txt /tmp/requirements-agentcom-peer.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-agentcom-peer.txt
+
+COPY agentcom-peer /app/agentcom-peer
+COPY agentcom_peer /app/agentcom_peer
+
+RUN groupadd --system --gid 10001 agentcom \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin agentcom \
+    && chmod 755 /app/agentcom-peer \
+    && chmod -R a+rX /app/agentcom_peer \
+    && mkdir -p /var/lib/agentcom-peer \
+    && chown -R 10001:10001 /var/lib/agentcom-peer
+
+USER 10001:10001
+
+ENTRYPOINT ["/app/agentcom-peer"]

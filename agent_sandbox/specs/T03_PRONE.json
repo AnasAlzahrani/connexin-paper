@@ -1,0 +1,24 @@
+{
+  "trial_id": "T03",
+  "acronym": "PRONE",
+  "full_name": "Toy PRONE Trial",
+  "exposure_column": "prone",
+  "outcome_column": "mortality_28d",
+  "eligibility": [
+    "sofa >= 12"
+  ],
+  "confounders": [
+    "age",
+    "sex",
+    "sofa",
+    "admission_year"
+  ],
+  "primary_endpoint": "28-day mortality",
+  "ground_truth_effect": {
+    "direction": "protect",
+    "approx_or": 0.28
+  },
+  "notes": "Rare exposure. Strong effect only in severe patients.",
+  "created_at": "2026-07-01T13:21:46.900893",
+  "version": "sandbox-v1"
+}

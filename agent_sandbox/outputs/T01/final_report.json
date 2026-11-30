@@ -1,0 +1,16 @@
+{
+  "stage": "6_report",
+  "trial_id": "T01",
+  "acronym": "STEROID",
+  "feasibility_score": null,
+  "passes": null,
+  "crude_or": null,
+  "adjusted_or": null,
+  "agreement": "directional_only",
+  "timestamp": 1782912174.3423932,
+  "stage_time": 0.10015416145324707,
+  "ground_truth": {
+    "direction": "harm",
+    "approx_or": 1.8
+  }
+}

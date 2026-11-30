@@ -1,0 +1,53 @@
+{
+  "node_id": {{ node_id | to_json }},
+  "agent_id": {{ agent_id | to_json }},
+  "peer_id": {{ agent_id | to_json }},
+  "display_name": {{ display_name | to_json }},
+  "listen_host": {{ effective_listen_host | to_json }},
+  "listen_port": {{ listen_port | int }},
+  "advertised_url": {{ effective_advertised_url | to_json }},
+  "supported_a2a_version": "1.0",
+  "binding": "HTTP+JSON",
+  "skills": [
+    {
+      "id": {{ skill_id | to_json }},
+      "name": {{ skill_name | to_json }},
+      "description": {{ skill_description | to_json }},
+      "tags": [],
+      "input_modes": ["text/plain"],
+      "output_modes": ["text/plain"]
+    }
+  ],
+  "capabilities": {
+    "streaming": false,
+    "push_notifications": false,
+    "extended_agent_card": false
+  },
+  "driver_type": "reference",
+  "credential_secret_file": {{ credential_path | to_json }},
+  "persistence_path": {{ (runtime_dir + '/peer.sqlite3') | to_json }},
+{% if agent_adapter_enabled | bool %}
+  "agent_adapter": {
+    "provider": {{ agent_adapter_provider | to_json }},
+    "skill_id": {{ agent_adapter_skill_id | to_json }},
+    "model": {{ llm_model | to_json }},
+    "base_url": {{ llm_base_url | to_json }},
+    "api_key_file": {{ llm_api_key_path | to_json }},
+    "system_instruction": {{ llm_system_instruction | to_json }},
+    "timeout_seconds": {{ llm_timeout_seconds | float }},
+    "max_output_tokens": {{ llm_max_output_tokens | int }},
+    "max_response_chars": {{ llm_max_response_chars | int }}
+  },
+{% endif %}
+  "hosted_agent_ids": [{{ agent_id | to_json }}],
+  "pairing_policy": {
+    "require_approval": true,
+    "allow_incoming": true,
+    "allow_outgoing": true,
+    "allowed_peer_ids": []
+  },
+  "audit": {
+    "enabled": true,
+    "redact_secrets": true
+  }
+}

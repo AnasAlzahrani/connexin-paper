@@ -1,0 +1,7 @@
+NAME                                STATUS              CONFIG FILES
+agent-env                           running(9)          /root/agent-env/docker-compose.yml
+agent-isolation-sandbox             running(4)          /root/agent-isolation-sandbox/docker-compose.yml
+connexin-a2a-connexin-integration   running(1)          /root/agent-isolation-sandbox/docker-compose.a2a-connexin-integration.yml
+connexin-a2a-external-edge          running(2)          /root/agent-isolation-sandbox/docker-compose.a2a-external-edge.yml
+connexin-a2a-local-simulation       running(3)          /root/agent-isolation-sandbox/docker-compose.a2a-local-simulation.yml
+connexin-luna-lab                   running(5)          /root/agent-isolation-sandbox/docker-compose.connexin-luna-lab.yml

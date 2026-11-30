@@ -1,0 +1,35 @@
+[
+  {
+    "mode": "all",
+    "latency_ms": 0.0,
+    "workers": 3,
+    "n_trials": 3,
+    "baseline_ms": 14.622211456298828,
+    "staged_ms": 9.263753890991211,
+    "parallel_wall_ms": 41.114091873168945,
+    "wall_time": 0.06705069541931152,
+    "repeat": 0
+  },
+  {
+    "mode": "all",
+    "latency_ms": 50.0,
+    "workers": 3,
+    "n_trials": 3,
+    "baseline_ms": 11.476993560791016,
+    "staged_ms": 313.4939670562744,
+    "parallel_wall_ms": 333.07361602783203,
+    "wall_time": 0.6601929664611816,
+    "repeat": 0
+  },
+  {
+    "mode": "all",
+    "latency_ms": 100.0,
+    "workers": 3,
+    "n_trials": 3,
+    "baseline_ms": 11.368513107299805,
+    "staged_ms": 613.3072376251221,
+    "parallel_wall_ms": 656.0564041137695,
+    "wall_time": 1.283034086227417,
+    "repeat": 0
+  }
+]

@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+COMPOSE_FILE = PROJECT_ROOT / "docker-compose.a2a-connexin-integration.yml"
+ENV_FILE = PROJECT_ROOT / ".env.a2a.connexin"
+SERVICE_NAME = "external_peer"
+CLIENT_PATH = "manual_client.py"
+
+MAX_TITLE_LENGTH = 160
+MAX_DESCRIPTION_LENGTH = 2000
+MAX_CATEGORY_LENGTH = 64
+CATEGORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_. -]*$")
+
+
+def compose_base() -> list[str]:
+    return [
+        "docker",
+        "compose",
+        "--env-file",
+        str(ENV_FILE),
+        "-f",
+        str(COMPOSE_FILE),
+    ]
+
+
+def print_help() -> None:
+    print(
+        """Connexin A2A local experiment CLI
+
+Usage:
+  ./connexin-a2a help
+  ./connexin-a2a start
+  ./connexin-a2a status
+  ./connexin-a2a card
+  ./connexin-a2a triage
+  ./connexin-a2a demo
+  ./connexin-a2a stop
+
+Notes:
+  - This wraps only the Phase 2B-A experimental Compose project.
+  - The token remains in .env.a2a.connexin and is read only inside external_peer.
+  - Run ./connexin-a2a start before card, triage, or demo.
+"""
+    )
+
+
+def print_json(data: dict) -> None:
+    print(json.dumps(data, indent=2, sort_keys=True))
+
+
+def run_command(args: list[str], *, stdin_text: str | None = None) -> int:
+    result = subprocess.run(
+        args,
+        cwd=PROJECT_ROOT,
+        input=stdin_text,
+        text=True,
+        shell=False,
+    )
+    return result.returncode
+
+
+def capture_command(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+
+
+def ensure_files() -> bool:
+    missing = [path for path in (COMPOSE_FILE, ENV_FILE) if not path.exists()]
+    if missing:
+        for path in missing:
+            print(f"ERROR: required file missing: {path.name}", file=sys.stderr)
+        return False
+    mode = ENV_FILE.stat().st_mode & 0o777
+    if mode != 0o600:
+        print("ERROR: .env.a2a.connexin must have mode 600", file=sys.stderr)
+        return False
+    return True
+
+
+def external_peer_running() -> bool:
+    if not ensure_files():
+        return False
+    result = capture_command(compose_base() + ["ps", "-q", SERVICE_NAME])
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
+def require_running() -> bool:
+    if external_peer_running():
+        return True
+    print("ERROR: external_peer is not running. Run ./connexin-a2a start first.", file=sys.stderr)
+    return False
+
+
+def validate_text(value: str, field_name: str, max_length: int, *, required: bool = True) -> str | None:
+    cleaned = value.strip()
+    if required and not cleaned:
+        raise ValueError(f"{field_name} is required")
+    if not cleaned:
+        return None
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} exceeds maximum length {max_length}")
+    if any(ord(char) < 32 or ord(char) == 127 for char in cleaned):
+        raise ValueError(f"{field_name} contains control characters")
+    return cleaned
+
+
+def read_ticket_interactively() -> dict[str, str | None]:
+    title = validate_text(input("Ticket title: "), "title", MAX_TITLE_LENGTH)
+    description = validate_text(input("Ticket description: "), "description", MAX_DESCRIPTION_LENGTH)
+    category = validate_text(input("Ticket category: "), "category", MAX_CATEGORY_LENGTH, required=False)
+    if category is not None and not CATEGORY_PATTERN.fullmatch(category):
+        raise ValueError("category contains unsupported characters")
+    return {
+        "title": title,
+        "description": description,
+        "category": category,
+    }
+
+
+def start() -> int:
+    if not ensure_files():
+        return 1
+    return run_command(compose_base() + ["up", "-d", "--build"])
+
+
+def status() -> int:
+    if not ensure_files():
+        return 1
+    return run_command(compose_base() + ["ps"])
+
+
+def stop() -> int:
+    if not ensure_files():
+        return 1
+    return run_command(compose_base() + ["down"])
+
+
+def card() -> int:
+    if not require_running():
+        return 1
+    return run_command(
+        compose_base()
+        + ["exec", "-T", SERVICE_NAME, "python3", CLIENT_PATH, "agent-card"]
+    )
+
+
+def triage() -> int:
+    if not require_running():
+        return 1
+    try:
+        ticket = read_ticket_interactively()
+    except (EOFError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return run_command(
+        compose_base()
+        + ["exec", "-T", SERVICE_NAME, "python3", CLIENT_PATH, "triage-stdin"],
+        stdin_text=json.dumps(ticket),
+    )
+
+
+def approval(prompt: str) -> bool:
+    print("Local operator approval — not A2A authentication.")
+    answer = input(prompt).strip().lower()
+    return answer == "y" or answer == "yes"
+
+
+def run_peer_json(args: list[str], *, stdin_text: str | None = None) -> tuple[int, dict]:
+    result = subprocess.run(
+        compose_base() + ["exec", "-T", SERVICE_NAME, "python3", CLIENT_PATH] + args,
+        cwd=PROJECT_ROOT,
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    if result.returncode != 0:
+        return result.returncode, {"error": (result.stderr or result.stdout).strip()}
+    try:
+        return result.returncode, json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return 1, {"error": "client returned non-JSON output"}
+
+
+def credential_available() -> bool:
+    result = subprocess.run(
+        compose_base()
+        + [
+            "exec",
+            "-T",
+            SERVICE_NAME,
+            "python3",
+            "-c",
+            "import os; print('yes' if os.environ.get('CONNEXIN_GATEWAY_TOKEN') else 'no')",
+        ],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    return result.returncode == 0 and result.stdout.strip() == "yes"
+
+
+def scenario_ticket(choice: str) -> dict[str, str | None] | None:
+    scenarios = {
+        "1": {
+            "title": "Login locked",
+            "description": "User cannot log in after password reset and account is locked.",
+            "category": "account_access",
+        },
+        "2": {
+            "title": "Payment problem",
+            "description": "Customer reports payment failed during checkout.",
+            "category": "billing",
+        },
+        "3": {
+            "title": "Security incident",
+            "description": "User reports a possible account breach and suspicious login activity.",
+            "category": "security",
+        },
+    }
+    return scenarios.get(choice)
+
+
+def choose_demo_ticket() -> dict[str, str | None] | None:
+    print()
+    print("Task examples under the same ticket_triage skill:")
+    print("1. Locked account")
+    print("2. Payment problem")
+    print("3. Security incident")
+    print("4. Custom ticket")
+    print("5. Cancel")
+    choice = input("Select a ticket example [1-5]: ").strip()
+    if choice == "5":
+        return None
+    if choice in {"1", "2", "3"}:
+        return scenario_ticket(choice)
+    if choice == "4":
+        return read_ticket_interactively()
+    raise ValueError("invalid menu choice")
+
+
+def correlate_ledger(trace_id: str | None, task_id: str | None) -> bool | None:
+    if not trace_id or not task_id:
+        return None
+    script = (
+        "import json, urllib.request; "
+        "ledger=json.loads(urllib.request.urlopen('http://127.0.0.1:8080/ledger', timeout=5).read().decode()); "
+        f"trace_id={trace_id!r}; task_id={task_id!r}; "
+        "expected={('gateway','worker','ticket_triage_request'),('worker','reviewer','ticket_triage_draft'),('reviewer','gateway','ticket_triage_result')}; "
+        "actual={(e.get('sender'),e.get('receiver'),e.get('message_type')) for e in ledger if e.get('trace_id')==trace_id and e.get('task_id')==task_id and e.get('status')=='delivered'}; "
+        "print('PASS' if expected.issubset(actual) else 'FAIL')"
+    )
+    result = subprocess.run(
+        ["docker", "compose", "exec", "-T", "message_bus", "python3", "-c", script],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() == "PASS"
+
+
+def demo() -> int:
+    if not require_running():
+        return 1
+
+    print("Connexin A2A terminal demo")
+    print("Source: external_peer")
+    print("Role: Isolated A2A test peer, not an autonomous AI agent")
+    print("Destination: Connexin Gateway")
+    print("Current skill: ticket_triage")
+    print("Transport: HTTP through Gateway host port 18080")
+    print("Connexin is the receiving A2A endpoint.")
+    print("Current implementation: minimal A2A-compatible adapter; not full A2A specification compliance.")
+    print("No Tailscale or cross-device communication is used in this demo.")
+
+    if not approval("Proceed with Agent Card discovery? [y/N] "):
+        print("Demo cancelled before Agent Card discovery.")
+        return 0
+
+    started = time.monotonic()
+    status, card_body = run_peer_json(["agent-card"])
+    discovery_latency_ms = round((time.monotonic() - started) * 1000, 3)
+    if status != 0:
+        print_json({"error": card_body.get("error"), "discovery_latency_ms": discovery_latency_ms})
+        return 1
+
+    print()
+    print("Agent Card discovery result")
+    print_json(
+        {
+            "agent_name": card_body.get("agent_name"),
+            "declared_security_scheme": card_body.get("security_schemes"),
+            "declared_skills": card_body.get("skills"),
+            "http_status": card_body.get("http_status"),
+            "discovery_latency_ms": discovery_latency_ms,
+        }
+    )
+
+    try:
+        ticket = choose_demo_ticket()
+    except (EOFError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if ticket is None:
+        print("Demo cancelled before sending an A2A task.")
+        return 0
+
+    print()
+    print("Selected ticket summary")
+    print_json(ticket)
+    if not approval("Send this A2A task to Connexin? [y/N] "):
+        print("Demo cancelled before sending an A2A task.")
+        return 0
+
+    has_credential = credential_available()
+    print(f"Bearer credential available: {'yes' if has_credential else 'no'}")
+    if not has_credential:
+        return 1
+
+    print("A2A request sent; waiting for the server response.")
+    started = time.monotonic()
+    status, response = run_peer_json(["triage-stdin"], stdin_text=json.dumps(ticket))
+    request_latency_ms = round((time.monotonic() - started) * 1000, 3)
+    if status != 0:
+        print_json({"error": response.get("error"), "request_latency_ms": request_latency_ms})
+        return 1
+
+    print()
+    print("A2A response")
+    print_json(
+        {
+            "http_status": response.get("http_status"),
+            "workflow_status": response.get("status"),
+            "trace_id": response.get("trace_id"),
+            "task_id": response.get("task_id"),
+            "workflow": response.get("workflow"),
+            "priority": response.get("priority"),
+            "review_status": response.get("review_status"),
+            "recommended_action": response.get("recommended_action"),
+            "request_latency_ms": request_latency_ms,
+        }
+    )
+    print("Path reported by the Connexin response")
+    print_json({"message_bus_path": response.get("message_bus_path")})
+
+    ledger_result = correlate_ledger(response.get("trace_id"), response.get("task_id"))
+    if ledger_result is True:
+        print("Host-side ledger correlation: PASS")
+    else:
+        print("Host-side ledger correlation: not performed")
+
+    while True:
+        if not approval("Send another ticket? [y/N] "):
+            return 0
+        try:
+            next_ticket = choose_demo_ticket()
+        except (EOFError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if next_ticket is None:
+            return 0
+        print("Selected ticket summary")
+        print_json(next_ticket)
+        if not approval("Send this A2A task to Connexin? [y/N] "):
+            continue
+        has_credential = credential_available()
+        print(f"Bearer credential available: {'yes' if has_credential else 'no'}")
+        if not has_credential:
+            return 1
+        print("A2A request sent; waiting for the server response.")
+        started = time.monotonic()
+        status, response = run_peer_json(["triage-stdin"], stdin_text=json.dumps(next_ticket))
+        request_latency_ms = round((time.monotonic() - started) * 1000, 3)
+        if status != 0:
+            print_json({"error": response.get("error"), "request_latency_ms": request_latency_ms})
+            return 1
+        print_json(
+            {
+                "http_status": response.get("http_status"),
+                "workflow_status": response.get("status"),
+                "trace_id": response.get("trace_id"),
+                "task_id": response.get("task_id"),
+                "workflow": response.get("workflow"),
+                "priority": response.get("priority"),
+                "review_status": response.get("review_status"),
+                "recommended_action": response.get("recommended_action"),
+                "request_latency_ms": request_latency_ms,
+            }
+        )
+        print("Path reported by the Connexin response")
+        print_json({"message_bus_path": response.get("message_bus_path")})
+        ledger_result = correlate_ledger(response.get("trace_id"), response.get("task_id"))
+        if ledger_result is True:
+            print("Host-side ledger correlation: PASS")
+        else:
+            print("Host-side ledger correlation: not performed")
+
+
+def main() -> int:
+    command = sys.argv[1] if len(sys.argv) > 1 else "help"
+    if command == "help":
+        print_help()
+        return 0
+    if command == "start":
+        return start()
+    if command == "status":
+        return status()
+    if command == "card":
+        return card()
+    if command == "triage":
+        return triage()
+    if command == "demo":
+        return demo()
+    if command == "stop":
+        return stop()
+    print(f"ERROR: unknown command: {command}", file=sys.stderr)
+    print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,7 @@
+{
+  "timestamp": 1782912170.2142541,
+  "latency_injected_ms": 80,
+  "baseline_ms": 18.927574157714844,
+  "staged_ms": 495.1143264770508,
+  "parallel_wall_ms": 1034.3670845031738
+}

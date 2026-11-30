@@ -1,0 +1,20 @@
+{
+  "architecture": "x86_64",
+  "channel": "beta",
+  "cli": {
+    "artifact": "connexin-cli-0.3.1-beta.1.pyz",
+    "sha256": "a109051baf7fbc40e023f050ed1c22855889424b54abec406f3af244d331e4f0",
+    "signature": "connexin-cli-0.3.1-beta.1.pyz.minisig"
+  },
+  "edition": "runtime",
+  "installer": "install-connexin",
+  "public_key": "connexin-release.pub",
+  "public_key_sha256": "01903e88ed0553050b7aabcc145aa0aa6177990275c106784a27b0d4bedff349",
+  "runtime_bundle": {
+    "artifact": "connexin-offline-0.3.1-beta.1-beta-runtime-x86_64.tar.zst",
+    "sha256": "91348573a940ca7919afcfbeeab4abb59edd3231413f5f6c1744cf1dce472173"
+  },
+  "schema": "connexin.delivery-kit.v1",
+  "signed_outer": true,
+  "version": "0.3.1-beta.1"
+}

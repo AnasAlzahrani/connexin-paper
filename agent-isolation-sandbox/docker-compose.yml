@@ -1,0 +1,84 @@
+services:
+  gateway:
+    build: ./gateway
+    ports:
+    - 18080:8080
+    env_file:
+    - .env
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    networks:
+    - gateway_net
+    depends_on:
+    - message_bus
+    image: sha256:4b1d56ac4fa31f501a4351bcf6f248c0500898dfb37fdb1d347c3ee82c909f74
+  message_bus:
+    build:
+      context: .
+      dockerfile: message_bus/Dockerfile
+    volumes:
+    - ./logs:/app/logs
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    networks:
+    - gateway_net
+    - alpha_net
+    - beta_net
+    image: sha256:d735447f2cc0b7b7594825f6978fdaa4d7f6a2082ec55786c3de9aab773858d7
+  worker:
+    build: ./agent_alpha
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    networks:
+    - alpha_net
+    depends_on:
+    - message_bus
+    image: sha256:4fa7ef54a930f92bf7148e3d274f5fc045e8057e35fa98ade05e9af7950a1861
+  reviewer:
+    build: ./agent_beta
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    networks:
+    - beta_net
+    depends_on:
+    - message_bus
+    image: sha256:b645caac57602fd463238887df709da6704bb1fb3e5f0edf0d0ecb91b3fb3686
+networks:
+  gateway_net:
+    driver: bridge
+  alpha_net:
+    driver: bridge
+  beta_net:
+    driver: bridge

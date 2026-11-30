@@ -1,0 +1,57 @@
+{
+  "total_events": 12,
+  "delivered_messages": 3,
+  "denied_messages": 9,
+  "acked_messages": 0,
+  "delivery_success_rate": 0.25,
+  "denied_rate": 0.75,
+  "trace_ids": [
+    "398ec5bd-c7a4-47ed-be34-e3c00253ba81",
+    "361dddc4-1177-49f9-b5fe-bb0597eca287",
+    "e85c2812-9193-4cf2-8501-e08829d31767",
+    "e12039aa-9111-432a-a6b9-f98fe5494560",
+    "0710c089-159d-4e48-9f33-c45d737933d0",
+    "db60114b-b097-4d8b-aef6-ac0756069ff7",
+    "21464061-b0f7-4236-8fc8-54e6bceda75c",
+    "674b16a8-4ee3-4e6b-9ffa-71b0d29707df",
+    "75913c0b-047f-4ea8-8c86-91778b470d36",
+    "4d4efd99-ceb3-4d92-9cc1-cc8acc1959ac",
+    "1ed88669-7d4b-4e4c-bde0-999362f1c2fe",
+    "invalid-route-trace"
+  ],
+  "ledger_file_exists": true,
+  "route_counts": {
+    "gateway->worker": 5,
+    "worker->gateway": 3,
+    "unknown_agent->worker": 2,
+    "gateway->unknown_agent": 2
+  },
+  "delivered_by_route": {
+    "gateway->worker": 3
+  },
+  "denied_by_route": {
+    "worker->gateway": 3,
+    "gateway->worker": 2,
+    "unknown_agent->worker": 2,
+    "gateway->unknown_agent": 2
+  },
+  "message_type_counts": {
+    "test_message": 7,
+    "invalid_route_test": 3,
+    "not_allowed_type": 2
+  },
+  "denial_reasons": {
+    "route_not_allowed": 3,
+    "message_type_not_allowed": 2,
+    "unknown_sender": 2,
+    "unknown_receiver": 2
+  },
+  "policy_decision_latency_ms": {
+    "count": 12,
+    "avg": 0.009,
+    "min": 0.006,
+    "max": 0.013,
+    "p50": 0.0085,
+    "p95": 0.012
+  }
+}

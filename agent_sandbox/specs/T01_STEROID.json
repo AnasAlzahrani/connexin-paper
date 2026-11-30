@@ -1,0 +1,25 @@
+{
+  "trial_id": "T01",
+  "acronym": "STEROID",
+  "full_name": "Toy STEROID Trial",
+  "exposure_column": "steroid",
+  "outcome_column": "mortality_28d",
+  "eligibility": [
+    "sofa >= 6",
+    "age <= 85"
+  ],
+  "confounders": [
+    "age",
+    "sex",
+    "sofa",
+    "admission_year"
+  ],
+  "primary_endpoint": "28-day mortality",
+  "ground_truth_effect": {
+    "direction": "harm",
+    "approx_or": 1.8
+  },
+  "notes": "Confounded by severity. Should show indication bias in naive analysis.",
+  "created_at": "2026-07-01T13:21:46.900861",
+  "version": "sandbox-v1"
+}

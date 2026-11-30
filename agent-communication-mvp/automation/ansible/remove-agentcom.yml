@@ -1,0 +1,265 @@
+---
+- name: Remove AgentCom Peer rehearsal resources
+  hosts: all
+  gather_facts: false
+  become: false
+  vars:
+    target_dir: "~/.local/share/agentcom-peer"
+    remove_approved: false
+    remove_confirmation: "NO"
+    purge_data: false
+    full_remove: false
+    become_enabled: false
+  vars_prompt:
+    - name: remove_confirmation
+      prompt: "Type REMOVE to stop AgentCom Peer and remove its versioned installation"
+      private: false
+      default: "NO"
+  pre_tasks:
+    - name: Gather minimal remote facts
+      ansible.builtin.setup:
+        gather_subset:
+          - min
+      become: false
+
+    - name: Normalize remote installation path
+      ansible.builtin.set_fact:
+        install_root: "{{ (target_dir if not target_dir.startswith('~') else ansible_user_dir + target_dir[1:]) | regex_replace('/+$', '') }}"
+      become: false
+
+    - name: Require explicit removal approval
+      ansible.builtin.assert:
+        that:
+          - remove_approved | bool or remove_confirmation | trim == 'REMOVE'
+        fail_msg: "Removal was not approved. Rerun with --confirm-remove or type REMOVE at the prompt."
+
+    - name: Inspect AgentCom installation manifest
+      ansible.builtin.stat:
+        path: "{{ install_root }}/.agentcom-install.json"
+      register: manifest_stat
+
+    - name: Read AgentCom installation manifest
+      ansible.builtin.slurp:
+        src: "{{ install_root }}/.agentcom-install.json"
+      register: manifest_slurp
+      when: manifest_stat.stat.exists
+      no_log: true
+
+    - name: Decode AgentCom installation manifest
+      ansible.builtin.set_fact:
+        manifest: "{{ manifest_slurp.content | b64decode | from_json }}"
+      when: manifest_stat.stat.exists
+      no_log: true
+
+    - name: Read installed Peer configuration for full cleanup
+      ansible.builtin.slurp:
+        src: "{{ manifest.config_path }}"
+      register: config_slurp
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+      no_log: true
+
+    - name: Decode installed Peer configuration for full cleanup
+      ansible.builtin.set_fact:
+        installed_config: "{{ config_slurp.content | b64decode | from_json }}"
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+      no_log: true
+
+    - name: Verify full-clean paths are owned by this AgentCom installation
+      ansible.builtin.assert:
+        that:
+          - manifest.release_id is string
+          - manifest.release_dir == install_root ~ '/releases/' ~ manifest.release_id
+          - manifest.config_path == install_root ~ '/runtime/peer.json'
+          - manifest.runtime_dir == install_root ~ '/runtime'
+          - installed_config.credential_secret_file == install_root ~ '/runtime/credentials/peer.credential'
+          - installed_config.persistence_path == install_root ~ '/runtime/peer.sqlite3'
+          - installed_config.get('agent_adapter', {}).get('api_key_file', install_root ~ '/runtime/credentials/llm-api.key') == install_root ~ '/runtime/credentials/llm-api.key'
+        fail_msg: "Full removal refused because the manifest/configuration paths do not match the expected managed AgentCom installation layout."
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+
+    - name: Define full-clean managed paths
+      ansible.builtin.set_fact:
+        full_remove_llm_api_key_file: "{{ installed_config.get('agent_adapter', {}).get('api_key_file', '') }}"
+        full_remove_cleanup_files: "{{ [
+          manifest.config_path,
+          installed_config.credential_secret_file,
+          installed_config.persistence_path,
+          installed_config.persistence_path ~ '-wal',
+          installed_config.persistence_path ~ '-shm',
+          installed_config.persistence_path ~ '.pid'
+        ] + ([installed_config.agent_adapter.api_key_file] if installed_config.get('agent_adapter', {}).get('api_key_file', '') | length > 0 else []) }}"
+        full_remove_managed_paths: "{{ [
+          install_root ~ '/releases',
+          manifest.release_dir,
+          install_root ~ '/runtime',
+          install_root ~ '/runtime/credentials',
+          manifest.config_path,
+          installed_config.credential_secret_file,
+          installed_config.persistence_path,
+          installed_config.persistence_path ~ '-wal',
+          installed_config.persistence_path ~ '-shm',
+          installed_config.persistence_path ~ '.pid',
+          install_root ~ '/.agentcom-install.json'
+        ] + ([installed_config.agent_adapter.api_key_file] if installed_config.get('agent_adapter', {}).get('api_key_file', '') | length > 0 else []) }}"
+        full_remove_documented_cleanup_files:
+          - "{{ manifest.config_path }}"
+          - "{{ installed_config.credential_secret_file }}"
+          - "{{ installed_config.persistence_path }}"
+          - "{{ installed_config.persistence_path }}-wal"
+          - "{{ installed_config.persistence_path }}-shm"
+          - "{{ installed_config.persistence_path }}.pid"
+          - "{{ installed_config.agent_adapter.api_key_file | default('') }}"
+        full_remove_documented_managed_paths:
+          - "{{ install_root }}/releases"
+          - "{{ manifest.release_dir }}"
+          - "{{ install_root }}/runtime"
+          - "{{ install_root }}/runtime/credentials"
+          - "{{ manifest.config_path }}"
+          - "{{ installed_config.credential_secret_file }}"
+          - "{{ installed_config.agent_adapter.api_key_file | default('') }}"
+          - "{{ installed_config.persistence_path }}"
+          - "{{ installed_config.persistence_path }}-wal"
+          - "{{ installed_config.persistence_path }}-shm"
+          - "{{ installed_config.persistence_path }}.pid"
+          - "{{ install_root }}/.agentcom-install.json"
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+
+    - name: Inspect installation contents before full cleanup
+      ansible.builtin.find:
+        paths: "{{ install_root }}"
+        recurse: true
+        hidden: true
+        file_type: any
+      register: full_remove_entries
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+
+    - name: Refuse full cleanup when unexpected installation content exists
+      ansible.builtin.fail:
+        msg: "Full removal refused because an unexpected file or directory exists in the managed installation: {{ item.path }}"
+      loop: "{{ full_remove_entries.files | default([]) }}"
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+        - item.path not in full_remove_managed_paths
+        - not item.path.startswith(manifest.release_dir ~ '/')
+
+  tasks:
+    - name: Inspect managed lifecycle command
+      ansible.builtin.stat:
+        path: "{{ manifest.release_dir }}/agentcom-peer"
+      register: lifecycle_command_stat
+      when:
+        - manifest_stat.stat.exists
+      become: false
+
+    - name: Stop Peer through its existing lifecycle command
+      ansible.builtin.command:
+        argv:
+          - "{{ manifest.release_dir }}/agentcom-peer"
+          - stop
+          - --config
+          - "{{ manifest.config_path }}"
+      register: stop_result
+      changed_when: stop_result.rc == 0
+      failed_when: false
+      when:
+        - manifest_stat.stat.exists
+        - lifecycle_command_stat.stat.exists
+        - not ansible_check_mode
+      become: false
+
+    - name: Preserve runtime data by default
+      ansible.builtin.debug:
+        msg: "Peer configuration, credential file, persistence database, and audit data were preserved."
+      when: not (purge_data | bool) and not (full_remove | bool)
+
+    - name: Purge runtime data only when explicitly requested
+      ansible.builtin.command:
+        argv:
+          - "{{ manifest.release_dir }}/agentcom-peer"
+          - remove
+          - --config
+          - "{{ manifest.config_path }}"
+          - --yes
+      when:
+        - (purge_data | bool) or (full_remove | bool)
+        - manifest_stat.stat.exists
+        - lifecycle_command_stat.stat.exists
+        - not ansible_check_mode
+      changed_when: true
+      become: false
+
+    - name: Refuse purge-only removal when the lifecycle command is unavailable
+      ansible.builtin.fail:
+        msg: "Managed AgentCom lifecycle command is unavailable; use explicit --full-remove only after verifying the manifest-owned cleanup boundary."
+      when:
+        - purge_data | bool
+        - not (full_remove | bool)
+        - manifest_stat.stat.exists
+        - not lifecycle_command_stat.stat.exists
+
+    - name: Continue full cleanup without local lifecycle purge when release is incomplete
+      ansible.builtin.debug:
+        msg: "Managed AgentCom lifecycle command is unavailable; continuing explicit full cleanup using verified manifest-owned paths."
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+        - not lifecycle_command_stat.stat.exists
+
+    - name: Remove managed configuration and credential for full cleanup
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ full_remove_cleanup_files | default([]) }}"
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+        - not ansible_check_mode
+      become: false
+
+    - name: Remove versioned AgentCom release only
+      ansible.builtin.file:
+        path: "{{ manifest.release_dir }}"
+        state: absent
+      when:
+        - manifest_stat.stat.exists
+        - not ansible_check_mode
+      become: false
+
+    - name: Remove non-secret installation manifest
+      ansible.builtin.file:
+        path: "{{ install_root }}/.agentcom-install.json"
+        state: absent
+      when:
+        - manifest_stat.stat.exists
+        - not ansible_check_mode
+      become: false
+
+    - name: Remove empty managed directories for full cleanup
+      ansible.builtin.command:
+        argv:
+          - rmdir
+          - "{{ item }}"
+      loop:
+        - "{{ install_root }}/runtime/credentials"
+        - "{{ install_root }}/runtime"
+        - "{{ install_root }}/releases"
+        - "{{ install_root }}"
+      register: rmdir_result
+      changed_when: rmdir_result.rc == 0
+      failed_when: rmdir_result.rc != 0
+      when:
+        - full_remove | bool
+        - manifest_stat.stat.exists
+        - not ansible_check_mode
+      become: false

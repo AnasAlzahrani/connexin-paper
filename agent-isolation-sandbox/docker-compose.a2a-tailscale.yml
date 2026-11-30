@@ -1,0 +1,116 @@
+name: connexin-a2a-experiment
+
+services:
+  worker_tailscale:
+    image: tailscale/tailscale:stable
+    hostname: connexin-worker-a2a
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY_WORKER_A2A:?set TS_AUTHKEY_WORKER_A2A}
+      TS_HOSTNAME: connexin-worker-a2a
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_AUTH_ONCE: "true"
+      TS_ACCEPT_DNS: "true"
+      TS_OUTBOUND_HTTP_PROXY_LISTEN: 127.0.0.1:1055
+      TS_DEST_IP: 127.0.0.1
+      TS_EXTRA_ARGS: --advertise-tags=tag:connexin-a2a-worker
+    volumes:
+      - worker_tailscale_state:/var/lib/tailscale
+    tmpfs:
+      - /tmp
+      - /var/run/tailscale
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - worker_a2a_net
+
+  worker_a2a:
+    build: ./a2a_experiment
+    network_mode: service:worker_tailscale
+    depends_on:
+      - worker_tailscale
+    environment:
+      A2A_AGENT_NAME: connexin-worker-a2a
+      A2A_AGENT_ROLE: infrastructure_connectivity_probe_worker
+      A2A_PORT: "19081"
+      A2A_AGENT_TOKEN: ${A2A_WORKER_TOKEN:?set A2A_WORKER_TOKEN}
+      A2A_ALLOWED_SENDERS: connexin-reviewer-a2a
+      A2A_ALLOWED_RECEIVERS: connexin-reviewer-a2a
+      A2A_PEER_URL: ${A2A_REVIEWER_URL:-http://connexin-reviewer-a2a:19082/a2a}
+      A2A_PEER_TOKEN: ${A2A_REVIEWER_TOKEN:?set A2A_REVIEWER_TOKEN}
+      A2A_OUTBOUND_HTTP_PROXY: http://127.0.0.1:1055
+    tmpfs:
+      - /tmp
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+
+  reviewer_tailscale:
+    image: tailscale/tailscale:stable
+    hostname: connexin-reviewer-a2a
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY_REVIEWER_A2A:?set TS_AUTHKEY_REVIEWER_A2A}
+      TS_HOSTNAME: connexin-reviewer-a2a
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_AUTH_ONCE: "true"
+      TS_ACCEPT_DNS: "true"
+      TS_OUTBOUND_HTTP_PROXY_LISTEN: 127.0.0.1:1055
+      TS_DEST_IP: 127.0.0.1
+      TS_EXTRA_ARGS: --advertise-tags=tag:connexin-a2a-reviewer
+    volumes:
+      - reviewer_tailscale_state:/var/lib/tailscale
+    tmpfs:
+      - /tmp
+      - /var/run/tailscale
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - reviewer_a2a_net
+
+  reviewer_a2a:
+    build: ./a2a_experiment
+    network_mode: service:reviewer_tailscale
+    depends_on:
+      - reviewer_tailscale
+    environment:
+      A2A_AGENT_NAME: connexin-reviewer-a2a
+      A2A_AGENT_ROLE: infrastructure_connectivity_probe_reviewer
+      A2A_PORT: "19082"
+      A2A_AGENT_TOKEN: ${A2A_REVIEWER_TOKEN:?set A2A_REVIEWER_TOKEN}
+      A2A_ALLOWED_SENDERS: connexin-worker-a2a
+      A2A_ALLOWED_RECEIVERS: connexin-worker-a2a
+      A2A_PEER_URL: ${A2A_WORKER_URL:-http://connexin-worker-a2a:19081/a2a}
+      A2A_PEER_TOKEN: ${A2A_WORKER_TOKEN:?set A2A_WORKER_TOKEN}
+      A2A_OUTBOUND_HTTP_PROXY: http://127.0.0.1:1055
+    tmpfs:
+      - /tmp
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+
+networks:
+  worker_a2a_net:
+    driver: bridge
+  reviewer_a2a_net:
+    driver: bridge
+
+volumes:
+  worker_tailscale_state:
+  reviewer_tailscale_state:

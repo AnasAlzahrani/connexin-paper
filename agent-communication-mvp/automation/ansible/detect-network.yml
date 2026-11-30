@@ -1,0 +1,96 @@
+---
+- name: Inspect AgentCom network provider state
+  hosts: all
+  gather_facts: false
+  vars:
+    network_provider: "direct"
+    network_output_path: ""
+    become_requested: false
+    netbird_interface: "wt0"
+  tasks:
+    - name: Verify Python and jsonschema are already available remotely
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "import sys, jsonschema; assert sys.version_info >= (3, 12)"
+      register: python_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Detect sudo executable without using it
+      ansible.builtin.command:
+        argv:
+          - which
+          - sudo
+      register: sudo_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: network_provider == "netbird"
+
+    - name: Detect NetBird executable
+      ansible.builtin.command:
+        argv:
+          - which
+          - netbird
+      register: netbird_command
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: network_provider == "netbird"
+
+    - name: Check NetBird status when installed
+      ansible.builtin.command:
+        argv:
+          - netbird
+          - status
+      register: netbird_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when:
+        - network_provider == "netbird"
+        - netbird_command.rc | default(1) == 0
+
+    - name: Inspect NetBird interface IPv4 addresses when installed
+      ansible.builtin.command:
+        argv:
+          - ip
+          - -j
+          - -4
+          - addr
+          - show
+          - dev
+          - "{{ netbird_interface }}"
+      register: netbird_interface_state
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when:
+        - network_provider == "netbird"
+        - netbird_command.rc | default(1) == 0
+
+    - name: Write machine-readable network discovery result on controller
+      ansible.builtin.copy:
+        content: "{{ network_result | to_json }}\n"
+        dest: "{{ network_output_path }}"
+        mode: "0600"
+      vars:
+        network_result:
+          provider: "{{ network_provider }}"
+          python_available: "{{ python_check.rc == 0 }}"
+          runtime_requirements_available: "{{ python_check.rc == 0 }}"
+          netbird_installed: "{{ (netbird_command.rc | default(1)) == 0 }}"
+          netbird_status_rc: "{{ netbird_status.rc | default(127) }}"
+          netbird_status_stdout: "{{ netbird_status.stdout | default('') }}"
+          netbird_status_stderr: "{{ netbird_status.stderr | default('') }}"
+          netbird_interface: "{{ netbird_interface }}"
+          netbird_interface_json: "{{ netbird_interface_state.stdout | default('') }}"
+          sudo_available: "{{ (sudo_check.rc | default(1)) == 0 }}"
+          become_requested: "{{ become_requested | bool }}"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      when: network_output_path | length > 0

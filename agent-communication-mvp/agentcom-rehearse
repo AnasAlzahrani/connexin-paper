@@ -1,0 +1,1169 @@
+#!/usr/bin/env python3
+"""Run the generic AgentCom Peer Ansible rehearsal kit."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlparse
+
+
+ROOT = Path(__file__).resolve().parent
+ANSIBLE_DIR = ROOT / "automation" / "ansible"
+TAILSCALE_DISCOVERY_PLAYBOOK = ANSIBLE_DIR / "detect-tailscale.yml"
+NETWORK_DISCOVERY_PLAYBOOK = ANSIBLE_DIR / "detect-network.yml"
+ROTATE_CREDENTIAL_PLAYBOOK = ANSIBLE_DIR / "rotate-credential.yml"
+CURRENT_REHEARSAL_ARCHIVE = Path("/root/agentcom-peer-594635b.tar.gz")
+CURRENT_REHEARSAL_CHECKSUM = "6f32bfe85d059fd9849fa4181201efd242014c23ad4c093f74b22a062a47b861"
+IDENTITY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+SECRET_KEY_PATTERN = re.compile(r"secret|password|token|bearer|private|credential|api[_-]?key", re.IGNORECASE)
+NETBIRD_PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(item) for item in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
+NETBIRD_API_URL = "https://api.netbird.io"
+NETBIRD_SETUP_KEY_EXPIRATION_SECONDS = 86400
+NETBIRD_ENROLLED_MARKER = "AGENTCOM_NETBIRD_ENROLLED"
+NETBIRD_ENROLLMENT_CONSUMED = "CONSUMED_ENROLLED"
+DEFAULT_CLIENT_CREDENTIAL_STORE = Path("~/.local/share/agentcom/credentials")
+
+
+def build_inventory(host: str) -> str:
+    if not host or any(char in host for char in ",\n\r \t") or host.startswith("-"):
+        raise ValueError("host must be a single SSH hostname or address without whitespace, commas, or leading '-'")
+    return f"{host},"
+
+
+def _ssh_options(args: argparse.Namespace) -> list[str]:
+    options: list[str] = []
+    if args.private_key is not None:
+        options.extend(["--private-key", str(args.private_key)])
+    if args.ask_pass:
+        options.append("--ask-pass")
+    if args.accept_new_host_key:
+        options.append("--ssh-common-args=-o StrictHostKeyChecking=accept-new")
+    return options
+
+
+def validate_ssh_user(user: str) -> None:
+    if not user or any(char in user for char in "\n\r \t") or user.startswith("-"):
+        raise ValueError("ssh-user must be a non-empty SSH username without whitespace or leading '-'")
+
+
+def verify_archive(path: Path, expected_sha256: str) -> None:
+    if not path.is_file():
+        raise ValueError(f"archive does not exist or is not a file: {path}")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
+        raise ValueError("checksum must be a 64-character SHA-256 hex value")
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual.lower() != expected_sha256.lower():
+        raise ValueError(f"archive checksum mismatch: expected {expected_sha256}, got {actual}")
+
+
+def build_tailscale_discovery_command(args: argparse.Namespace, output_path: Path | None = None) -> list[str]:
+    extra_vars = {"tailscale_output_path": str(output_path)} if output_path is not None else None
+    command = [
+        "ansible-playbook",
+        "-i",
+        build_inventory(args.host),
+        "-u",
+        args.ssh_user,
+        str(TAILSCALE_DISCOVERY_PLAYBOOK),
+    ]
+    if extra_vars is not None:
+        command.extend(["--extra-vars", json.dumps(extra_vars, sort_keys=True)])
+    command.extend(_ssh_options(args))
+    return command
+
+
+def build_network_discovery_command(args: argparse.Namespace, output_path: Path) -> list[str]:
+    extra_vars = {
+        "network_provider": args.network,
+        "network_output_path": str(output_path),
+        "become_requested": bool(args.become),
+    }
+    command = [
+        "ansible-playbook",
+        "-i",
+        build_inventory(args.host),
+        "-u",
+        args.ssh_user,
+        str(NETWORK_DISCOVERY_PLAYBOOK),
+        "--extra-vars",
+        json.dumps(extra_vars, sort_keys=True),
+    ]
+    command.extend(_ssh_options(args))
+    return command
+
+
+def validate_tailscale_ipv4(candidate: str) -> str:
+    if not isinstance(candidate, str):
+        raise ValueError("remote Tailscale detection returned an invalid IPv4 address; resolve Tailscale connectivity or explicitly choose another advertised endpoint")
+    stripped = candidate.strip(" \t\r\n")
+    if not stripped or any(char.isspace() for char in stripped):
+        raise ValueError("remote Tailscale detection returned an invalid IPv4 address; resolve Tailscale connectivity or explicitly choose another advertised endpoint")
+    try:
+        address = ipaddress.IPv4Address(stripped)
+    except ipaddress.AddressValueError as exc:
+        raise ValueError("remote Tailscale detection returned an invalid IPv4 address; resolve Tailscale connectivity or explicitly choose another advertised endpoint") from exc
+    if address not in ipaddress.IPv4Network("100.64.0.0/10"):
+        raise ValueError("remote Tailscale detection returned an IPv4 address outside the Tailscale range; resolve Tailscale connectivity or explicitly choose another advertised endpoint")
+    return str(address)
+
+
+def parse_tailscale_discovery_json(output: str) -> str:
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise ValueError("could not detect a remote Tailscale IPv4 address; resolve Tailscale connectivity or explicitly choose another advertised endpoint") from exc
+    if not isinstance(data, dict) or set(data) != {"tailscale_ipv4"}:
+        raise ValueError("could not detect a remote Tailscale IPv4 address; resolve Tailscale connectivity or explicitly choose another advertised endpoint")
+    return validate_tailscale_ipv4(data["tailscale_ipv4"])
+
+
+def parse_tailscale_ipv4(output: str) -> str:
+    return validate_tailscale_ipv4(output)
+
+
+def validate_netbird_ipv4(candidate: str) -> str:
+    if not isinstance(candidate, str):
+        raise ValueError("NetBird detection returned an invalid IPv4 address")
+    stripped = candidate.strip(" \t\r\n")
+    if not stripped or any(char.isspace() for char in stripped):
+        raise ValueError("NetBird detection returned an invalid IPv4 address")
+    try:
+        address = ipaddress.IPv4Address(stripped)
+    except ipaddress.AddressValueError as exc:
+        raise ValueError("NetBird detection returned an invalid IPv4 address") from exc
+    if not any(address in network for network in NETBIRD_PRIVATE_NETWORKS):
+        raise ValueError("NetBird detection returned an IPv4 address outside approved private ranges")
+    return str(address)
+
+
+def parse_netbird_interface_json(output: str) -> str:
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise ValueError("could not detect exactly one NetBird private IPv4 address") from exc
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        raise ValueError("could not detect exactly one NetBird private IPv4 address")
+    addr_info = data[0].get("addr_info")
+    if not isinstance(addr_info, list):
+        raise ValueError("could not detect exactly one NetBird private IPv4 address")
+    candidates = [item.get("local") for item in addr_info if isinstance(item, dict) and item.get("family") == "inet"]
+    if len(candidates) != 1:
+        raise ValueError("could not detect exactly one NetBird private IPv4 address")
+    return validate_netbird_ipv4(candidates[0])
+
+
+def parse_network_discovery_json(output: str) -> dict[str, object]:
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise ValueError("network discovery did not produce machine-readable JSON") from exc
+    if not isinstance(data, dict) or data.get("provider") not in {"direct", "tailscale", "netbird"}:
+        raise ValueError("network discovery did not produce a recognized provider result")
+    allowed = {
+        "provider",
+        "python_available",
+        "runtime_requirements_available",
+        "netbird_installed",
+        "netbird_status_rc",
+        "netbird_status_stdout",
+        "netbird_status_stderr",
+        "netbird_interface",
+        "netbird_interface_json",
+        "sudo_available",
+        "become_requested",
+    }
+    if set(data) - allowed:
+        raise ValueError("network discovery produced unexpected fields")
+    return data
+
+
+def detect_tailscale_ipv4(args: argparse.Namespace, runner: object = subprocess.run) -> str:
+    fd, raw_path = tempfile.mkstemp(prefix=".agentcom-tailscale-", suffix=".json")
+    output_path = Path(raw_path)
+    os.close(fd)
+    output_path.unlink(missing_ok=True)
+    try:
+        result = runner(build_tailscale_discovery_command(args, output_path), check=False, text=True, capture_output=True)
+        if result.returncode != 0:
+            raise ValueError("remote Tailscale detection failed; resolve Tailscale connectivity or explicitly choose another advertised endpoint")
+        try:
+            output = output_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ValueError("could not detect a remote Tailscale IPv4 address; resolve Tailscale connectivity or explicitly choose another advertised endpoint") from exc
+        return parse_tailscale_discovery_json(output)
+    finally:
+        output_path.unlink(missing_ok=True)
+
+
+def detect_network_state(args: argparse.Namespace, runner: object = subprocess.run) -> dict[str, object]:
+    if args.network == "direct":
+        return {"provider": "direct", "python_available": True, "runtime_requirements_available": True}
+    if args.network == "tailscale":
+        return {"provider": "tailscale", "python_available": True, "runtime_requirements_available": True}
+    fd, raw_path = tempfile.mkstemp(prefix=".agentcom-network-", suffix=".json")
+    output_path = Path(raw_path)
+    os.close(fd)
+    output_path.unlink(missing_ok=True)
+    try:
+        result = runner(build_network_discovery_command(args, output_path), check=False, text=True, capture_output=True)
+        if result.returncode != 0:
+            raise ValueError("network discovery failed before setup; no changes were made")
+        try:
+            output = output_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ValueError("network discovery did not return a result file") from exc
+        return parse_network_discovery_json(output)
+    finally:
+        output_path.unlink(missing_ok=True)
+
+
+def apply_preferred_tailscale(values: dict[str, object], tailscale_ipv4: str) -> dict[str, object]:
+    """Use a validated Tailscale IPv4 for derived AgentCom networking values."""
+    validated_ipv4 = validate_tailscale_ipv4(tailscale_ipv4)
+    updated = dict(values)
+    if updated.get("listen_host_derived", False):
+        updated["listen_host"] = validated_ipv4
+    updated["advertised_url"] = f"http://{validated_ipv4}:{updated['listen_port']}"
+    updated["advertised_url_derived"] = True
+    updated["advertised_url_source"] = "remote Tailscale IPv4"
+    return updated
+
+
+def apply_netbird_network(values: dict[str, object], netbird_ipv4: str) -> dict[str, object]:
+    validated_ipv4 = validate_netbird_ipv4(netbird_ipv4)
+    updated = dict(values)
+    if updated.get("listen_host_derived", False):
+        updated["listen_host"] = validated_ipv4
+    updated["advertised_url"] = f"http://{validated_ipv4}:{updated['listen_port']}"
+    updated["advertised_url_derived"] = True
+    updated["advertised_url_source"] = "NetBird wt0 IPv4"
+    return updated
+
+
+def network_provider_from_args(args: argparse.Namespace) -> str:
+    if args.prefer_tailscale:
+        return "tailscale"
+    return str(args.network)
+
+
+def validate_credential_file(path: Path) -> None:
+    if not path.is_file():
+        raise ValueError(f"credential file does not exist or is not a file: {path}")
+    mode = path.stat().st_mode
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise ValueError("credential file must not be readable, writable, or executable by group/other")
+    if not path.read_text(encoding="utf-8").strip():
+        raise ValueError("credential file must contain a non-empty bearer credential")
+
+
+def validate_llm_base_url(base_url: str) -> None:
+    parsed = urlparse(base_url)
+    if not parsed.netloc or parsed.query or parsed.fragment:
+        raise ValueError("--llm-base-url must be an HTTP(S) base URL without query or fragment")
+    if parsed.scheme == "https":
+        return
+    if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
+        return
+    raise ValueError("--llm-base-url must use HTTPS except for explicit localhost test endpoints")
+
+
+def client_credential_path(peer_id: str, store_dir: Path = DEFAULT_CLIENT_CREDENTIAL_STORE) -> Path:
+    if not isinstance(peer_id, str) or not IDENTITY_PATTERN.fullmatch(peer_id):
+        raise ValueError("peer id must use only letters, digits, '.', '_', ':', or '-' and be 1-128 characters")
+    return store_dir.expanduser() / f"{peer_id}.credential"
+
+
+def write_client_credential(peer_id: str, source: Path, store_dir: Path = DEFAULT_CLIENT_CREDENTIAL_STORE, *, overwrite: bool = False) -> Path:
+    validate_credential_file(source)
+    destination = client_credential_path(peer_id, store_dir)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination.parent.chmod(0o700)
+    if destination.exists() and not overwrite:
+        raise ValueError(f"client credential already exists for peer {peer_id}; explicit rotation approval is required")
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(source.read_text(encoding="utf-8").strip())
+            handle.write("\n")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    destination.chmod(0o600)
+    return destination
+
+
+def ensure_client_credential_writable(peer_id: str, store_dir: Path = DEFAULT_CLIENT_CREDENTIAL_STORE, *, overwrite: bool = False) -> Path:
+    destination = client_credential_path(peer_id, store_dir)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination.parent.chmod(0o700)
+    if destination.exists() and not overwrite:
+        raise ValueError(f"client credential already exists for peer {peer_id}; explicit rotation approval is required")
+    return destination
+
+
+def read_client_credential(peer_id: str, store_dir: Path = DEFAULT_CLIENT_CREDENTIAL_STORE) -> str:
+    path = client_credential_path(peer_id, store_dir)
+    validate_credential_file(path)
+    return path.read_text(encoding="utf-8").strip()
+
+
+def validate_netbird_setup_key_file(path: Path) -> None:
+    if not path.is_file():
+        raise ValueError(f"NetBird setup-key file does not exist or is not a file: {path}")
+    mode = path.stat().st_mode
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise ValueError("NetBird setup-key file must not be readable, writable, or executable by group/other")
+    if not path.read_text(encoding="utf-8").strip():
+        raise ValueError("NetBird setup-key file must contain a non-empty setup key")
+
+
+def validate_netbird_api_token_file(path: Path) -> None:
+    if not path.is_file():
+        raise ValueError("NETBIRD_API_TOKEN_REQUIRED")
+    mode = path.stat().st_mode
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise ValueError("NETBIRD_API_TOKEN_FILE_INSECURE")
+    if not path.read_text(encoding="utf-8").strip():
+        raise ValueError("NETBIRD_API_TOKEN_REQUIRED")
+
+
+def read_netbird_api_token(path: Path) -> str:
+    validate_netbird_api_token_file(path)
+    return path.read_text(encoding="utf-8").strip()
+
+
+def generate_credential_file() -> Path:
+    """Create an owner-only temporary bearer file without exposing its contents."""
+    fd, raw_path = tempfile.mkstemp(prefix=".agentcom-peer-", suffix=".credential")
+    path = Path(raw_path)
+    try:
+        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(secrets.token_urlsafe(32))
+            handle.write("\n")
+        return path
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        path.unlink(missing_ok=True)
+        raise
+
+
+def confirm_client_credential_provisioning(values: dict[str, object], args: argparse.Namespace, confirm_fn: object = input) -> None:
+    if args.approve_credential_provisioning:
+        return
+    peer_id = str(values.get("agent_id") or values.get("peer_id") or "")
+    client_id = str(args.client_id)
+    answer = str(confirm_fn(
+        "AgentCom Client Authorization\n\n"
+        f"Remote peer: {peer_id}\n"
+        f"Client: {client_id}\n\n"
+        "Provision authentication credential for this client? [y/N] "
+    )).strip().lower()
+    if answer not in {"y", "yes"}:
+        raise ValueError("client credential provisioning rejected")
+
+
+def load_non_secret_vars(path: Path) -> dict[str, object]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"could not read vars file: {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"vars file is not valid JSON: {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("vars file must contain a JSON object")
+    if any(SECRET_KEY_PATTERN.search(str(key)) for key in data):
+        raise ValueError("vars file may contain only non-secret onboarding fields")
+    allowed = {
+        "node_id",
+        "agent_id",
+        "display_name",
+        "listen_host",
+        "listen_port",
+        "advertised_url",
+        "skill_id",
+        "skill_name",
+        "skill_description",
+        "hosted_agent_ids",
+        "pairing_policy",
+        "audit",
+    }
+    unknown = set(data) - allowed
+    if unknown:
+        raise ValueError(f"unsupported vars-file fields: {', '.join(sorted(unknown))}")
+    return data
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agentcom-rehearse", description="Run the generic AgentCom Peer Ansible rehearsal kit.")
+    parser.add_argument("host")
+    parser.add_argument("ssh_user")
+    parser.add_argument("--private-key", type=Path)
+    parser.add_argument("--ask-pass", action="store_true", help="ask SSH for a password without placing it in arguments")
+    parser.add_argument("--become", action="store_true")
+    parser.add_argument("--ask-become-pass", action="store_true")
+    parser.add_argument("--target-dir", default="~/.local/share/agentcom-peer")
+    parser.add_argument("--archive", type=Path, default=CURRENT_REHEARSAL_ARCHIVE)
+    parser.add_argument("--checksum", default=CURRENT_REHEARSAL_CHECKSUM)
+    parser.add_argument("--credential-file", type=Path)
+    parser.add_argument("--provision-client-credential", action="store_true", help="store the provisioned peer bearer credential in the protected local client credential store")
+    parser.add_argument("--client-credential-store", type=Path, default=DEFAULT_CLIENT_CREDENTIAL_STORE, help="directory for protected AgentCom client credential files")
+    parser.add_argument("--client-id", default="controller", help="non-secret client label shown during credential provisioning approval")
+    parser.add_argument("--rotate-credential", action="store_true", help="explicitly rotate the managed remote Peer credential using a controller-generated value")
+    parser.add_argument("--approve-credential-provisioning", action="store_true", help="explicitly approve client credential provisioning without the interactive prompt")
+    parser.add_argument("--agent-adapter", choices=["openai-compatible"], help="enable a real Agent Connector backend for one configured skill")
+    parser.add_argument("--agent-adapter-skill-id", help="skill routed through the Agent Connector; defaults to skill_id")
+    parser.add_argument("--llm-model", help="LLM model identifier for the Agent Connector")
+    parser.add_argument("--llm-api-key-file", type=Path, help="owner-only controller file containing the LLM API key")
+    parser.add_argument("--llm-base-url", default="https://api.openai.com/v1", help="OpenAI-compatible API base URL")
+    parser.add_argument("--llm-system-instruction", default="", help="non-secret system instruction for the Agent Connector")
+    parser.add_argument("--llm-timeout-seconds", type=float, default=30.0)
+    parser.add_argument("--llm-max-output-tokens", type=int, default=128)
+    parser.add_argument("--llm-max-response-chars", type=int, default=4000)
+    parser.add_argument("--vars-file", type=Path, help="JSON file containing non-secret onboarding values")
+    parser.add_argument("--accept-new-host-key", action="store_true", help="opt in to StrictHostKeyChecking=accept-new")
+    parser.add_argument("--approve-start", action="store_true", help="explicitly approve start without the interactive START prompt")
+    parser.add_argument("--check", action="store_true", help="run Ansible check mode; does not start AgentCom Peer")
+    parser.add_argument("--preflight-only", action="store_true", help="prepare, validate, and preflight without starting AgentCom Peer")
+    parser.add_argument("--prefer-tailscale", action="store_true", help="use a detected remote Tailscale address after explicit opt-in")
+    parser.add_argument("--network", choices=("direct", "tailscale", "netbird"), default="direct", help="network provider for AgentCom reachability")
+    parser.add_argument("--netbird-setup-key-file", type=Path, help="owner-only file containing a NetBird setup key; the key value is never accepted as an argument")
+    parser.add_argument("--netbird-api-token-file", type=Path, help="owner-only controller file containing a NetBird API token for approved one-off setup-key creation")
+    parser.add_argument("--netbird-api-url", default=NETBIRD_API_URL, help=argparse.SUPPRESS)
+    parser.add_argument("--netbird-auto-group", action="append", default=[], help="explicit NetBird group ID to auto-assign to the generated one-off setup key")
+    parser.add_argument("--remove", action="store_true", help="run the guarded removal playbook")
+    parser.add_argument("--confirm-remove", action="store_true", help="explicitly approve removal")
+    parser.add_argument("--purge-data", action="store_true", help="also invoke AgentCom's guarded local data removal")
+    parser.add_argument("--full-remove", action="store_true", help="also remove manifest-owned configuration, credential, and empty AgentCom install directories")
+    return parser
+
+
+def _validate_args(args: argparse.Namespace) -> dict[str, object]:
+    validate_ssh_user(args.ssh_user)
+    build_inventory(args.host)
+    if args.private_key is not None and not args.private_key.is_file():
+        raise ValueError(f"private key does not exist or is not a file: {args.private_key}")
+    if any(char.isspace() for char in args.target_dir) or args.target_dir.startswith("-"):
+        raise ValueError("target-dir must not contain whitespace or start with '-'")
+    if args.ask_become_pass and not args.become:
+        raise ValueError("--ask-become-pass requires --become")
+    if args.approve_start and (args.check or args.remove):
+        raise ValueError("--approve-start cannot be used with --check or --remove")
+    if args.rotate_credential and (args.remove or args.check or args.preflight_only):
+        raise ValueError("--rotate-credential cannot be combined with --remove, --check, or --preflight-only")
+    if args.rotate_credential and not args.provision_client_credential:
+        raise ValueError("--rotate-credential requires --provision-client-credential")
+    if args.approve_credential_provisioning and not args.provision_client_credential:
+        raise ValueError("--approve-credential-provisioning requires --provision-client-credential")
+    if args.provision_client_credential and args.check:
+        raise ValueError("--provision-client-credential cannot be used with --check")
+    if args.agent_adapter is None:
+        if args.agent_adapter_skill_id is not None or args.llm_model is not None or args.llm_api_key_file is not None:
+            raise ValueError("--agent-adapter is required before LLM adapter options can be used")
+    else:
+        if args.remove or args.rotate_credential or args.check:
+            raise ValueError("--agent-adapter cannot be combined with --remove, --rotate-credential, or --check")
+        if not args.llm_model:
+            raise ValueError("--llm-model is required with --agent-adapter")
+        if args.llm_api_key_file is None:
+            raise ValueError("--llm-api-key-file is required with --agent-adapter")
+        validate_credential_file(args.llm_api_key_file)
+        validate_llm_base_url(args.llm_base_url)
+        if args.llm_timeout_seconds <= 0 or args.llm_timeout_seconds > 120:
+            raise ValueError("--llm-timeout-seconds must be positive and no greater than 120")
+        if not 1 <= args.llm_max_output_tokens <= 4096:
+            raise ValueError("--llm-max-output-tokens must be between 1 and 4096")
+        if not 1 <= args.llm_max_response_chars <= 100000:
+            raise ValueError("--llm-max-response-chars must be between 1 and 100000")
+    if args.preflight_only and (args.check or args.remove or args.approve_start):
+        raise ValueError("--preflight-only cannot be combined with --check, --remove, or --approve-start")
+    if args.remove and args.approve_start:
+        raise ValueError("--approve-start cannot be used with --remove")
+    if args.purge_data and not args.remove:
+        raise ValueError("--purge-data requires --remove")
+    if args.full_remove and not args.remove:
+        raise ValueError("--full-remove requires --remove")
+    if args.remove and not args.confirm_remove:
+        raise ValueError("--remove requires --confirm-remove")
+    if args.prefer_tailscale and args.network != "direct" and args.network != "tailscale":
+        raise ValueError("--prefer-tailscale cannot be combined with --network netbird")
+    args.network = network_provider_from_args(args)
+    if args.netbird_setup_key_file is not None:
+        validate_netbird_setup_key_file(args.netbird_setup_key_file)
+    if args.netbird_setup_key_file is not None and args.network != "netbird":
+        raise ValueError("--netbird-setup-key-file requires --network netbird")
+    if args.netbird_api_token_file is not None:
+        validate_netbird_api_token_file(args.netbird_api_token_file)
+    if args.netbird_api_token_file is not None and args.network != "netbird":
+        raise ValueError("--netbird-api-token-file requires --network netbird")
+    if args.netbird_setup_key_file is not None and args.netbird_api_token_file is not None:
+        raise ValueError("--netbird-setup-key-file cannot be combined with --netbird-api-token-file")
+    parsed_api_url = urlparse(args.netbird_api_url)
+    if parsed_api_url.scheme not in {"http", "https"} or not parsed_api_url.netloc or parsed_api_url.query or parsed_api_url.fragment:
+        raise ValueError("NetBird API URL must be an HTTP(S) base URL without query or fragment")
+    for group_id in args.netbird_auto_group:
+        if not isinstance(group_id, str) or not IDENTITY_PATTERN.fullmatch(group_id):
+            raise ValueError("NetBird auto-group IDs must be explicit non-empty identifiers")
+    if args.netbird_auto_group and args.network != "netbird":
+        raise ValueError("--netbird-auto-group requires --network netbird")
+    if args.remove and args.network != "direct":
+        raise ValueError("--network cannot be used with --remove")
+    values = load_non_secret_vars(args.vars_file) if args.vars_file else {}
+    validate_onboarding_values(values)
+    if args.agent_adapter is not None:
+        adapter_skill_id = str(args.agent_adapter_skill_id or values.get("skill_id") or "")
+        if adapter_skill_id and not IDENTITY_PATTERN.fullmatch(adapter_skill_id):
+            raise ValueError("--agent-adapter-skill-id must be a valid skill identity")
+        if values.get("skill_id") and adapter_skill_id != values["skill_id"]:
+            raise ValueError("--agent-adapter-skill-id must match the configured skill_id for this milestone")
+    if args.credential_file is not None:
+        validate_credential_file(args.credential_file)
+    if not args.remove and not args.rotate_credential:
+        verify_archive(args.archive, args.checksum)
+    return values
+
+
+def _command(args: argparse.Namespace, values: dict[str, object]) -> list[str]:
+    playbook = ROTATE_CREDENTIAL_PLAYBOOK if args.rotate_credential else ANSIBLE_DIR / ("remove-agentcom.yml" if args.remove else "deploy-agentcom.yml")
+    extra_vars: dict[str, object] = {
+        "target_dir": args.target_dir,
+        "check_requested": args.check,
+        "preflight_only": args.preflight_only,
+        "start_approved": args.approve_start,
+        "remove_approved": args.confirm_remove,
+        "purge_data": args.purge_data or args.full_remove,
+        "full_remove": args.full_remove,
+        "become_enabled": args.become,
+    }
+    if args.approve_start:
+        extra_vars["start_confirmation"] = "START"
+    elif args.check:
+        extra_vars["start_confirmation"] = "NO"
+    elif args.preflight_only:
+        extra_vars["start_confirmation"] = "NO"
+    if args.confirm_remove:
+        extra_vars["remove_confirmation"] = "REMOVE"
+    if args.rotate_credential:
+        extra_vars["rotate_approved"] = True
+        extra_vars["credential_src"] = str(values["credential_src"])
+    elif not args.remove:
+        extra_vars.update({"artifact_path": str(args.archive), "artifact_sha256": args.checksum.lower()})
+        if args.credential_file is not None:
+            extra_vars["credential_src"] = str(args.credential_file.resolve())
+        elif values.get("credential_src"):
+            extra_vars["credential_src"] = str(values["credential_src"])
+        extra_vars["prefer_tailscale"] = args.prefer_tailscale
+        extra_vars["network_provider"] = args.network
+        extra_vars["agent_adapter_enabled"] = args.agent_adapter is not None
+        if args.agent_adapter is not None:
+            extra_vars.update(
+                {
+                    "agent_adapter_provider": args.agent_adapter,
+                    "agent_adapter_skill_id": str(args.agent_adapter_skill_id or values["skill_id"]),
+                    "llm_model": args.llm_model,
+                    "llm_api_key_src": str(args.llm_api_key_file.resolve()),
+                    "llm_base_url": args.llm_base_url,
+                    "llm_system_instruction": args.llm_system_instruction,
+                    "llm_timeout_seconds": args.llm_timeout_seconds,
+                    "llm_max_output_tokens": args.llm_max_output_tokens,
+                    "llm_max_response_chars": args.llm_max_response_chars,
+                }
+            )
+    if args.network == "netbird":
+        extra_vars["netbird_install_required"] = bool(values.get("netbird_install_required", False))
+        extra_vars["netbird_setup_required"] = bool(values.get("netbird_setup_required", False))
+        if values.get("netbird_enrollment_state_path"):
+            extra_vars["netbird_enrollment_state_path"] = str(values["netbird_enrollment_state_path"])
+        if args.netbird_setup_key_file is not None:
+            extra_vars["netbird_setup_key_src"] = str(args.netbird_setup_key_file.resolve())
+    extra_vars.update(values)
+    command = [
+        "ansible-playbook",
+        "-i",
+        build_inventory(args.host),
+        "-u",
+        args.ssh_user,
+        str(playbook),
+        "--extra-vars",
+        json.dumps(extra_vars, sort_keys=True),
+    ]
+    command.extend(_ssh_options(args))
+    if args.become:
+        command.append("--become")
+    if args.ask_become_pass:
+        command.append("--ask-become-pass")
+    if args.check:
+        command.append("--check")
+    return command
+
+
+def validate_onboarding_values(values: dict[str, object]) -> None:
+    """Reject values that Ansible or the template could otherwise coerce silently."""
+    for key in ("node_id", "agent_id"):
+        if key in values:
+            value = values[key]
+            if not isinstance(value, str) or not IDENTITY_PATTERN.fullmatch(value):
+                raise ValueError(f"{key} must use only letters, digits, '.', '_', ':', or '-' and be 1-128 characters")
+    if "node_id" in values and "agent_id" in values and values["node_id"] == values["agent_id"]:
+        raise ValueError("node_id and agent_id must be distinct")
+    if "skill_id" in values:
+        value = values["skill_id"]
+        if not isinstance(value, str) or not IDENTITY_PATTERN.fullmatch(value):
+            raise ValueError("skill_id must use only letters, digits, '.', '_', ':', or '-' and be 1-128 characters")
+    if "listen_host" in values:
+        value = values["listen_host"]
+        if not isinstance(value, str) or not value or any(char.isspace() for char in value):
+            raise ValueError("listen_host must be a non-empty hostname or IP address")
+    if "listen_port" in values:
+        value = values["listen_port"]
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+            raise ValueError("listen_port must be an integer between 1 and 65535")
+    if "advertised_url" in values:
+        value = values["advertised_url"]
+        parsed = urlparse(value) if isinstance(value, str) else None
+        if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError("advertised_url must be an HTTP URL with no query or fragment")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("advertised_url contains an invalid port") from exc
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError("advertised_url port must be between 1 and 65535")
+
+
+def collect_onboarding_values(
+    values: dict[str, object],
+    input_fn: object = input,
+    *,
+    host: str | None = None,
+    confirm_fn: object | None = None,
+) -> dict[str, object]:
+    """Collect only required identity/skill values and derive safe onboarding defaults."""
+    collected = dict(values)
+    prompts = (
+        ("node_id", "Node ID", None),
+        ("agent_id", "Agent ID", None),
+        ("skill_id", "Skill ID", None),
+    )
+    for key, prompt, default in prompts:
+        if key in collected:
+            continue
+        suffix = f" [{default}]" if default is not None else ""
+        answer = str(input_fn(f"{prompt}{suffix}: ")).strip()
+        if not answer and default is not None:
+            answer = default
+        collected[key] = answer
+    agent_id = str(collected["agent_id"])
+    skill_id = str(collected["skill_id"])
+    collected.setdefault("display_name", agent_id)
+    collected.setdefault("skill_name", skill_id)
+    collected.setdefault("skill_description", skill_id)
+    if "listen_host" not in collected:
+        collected["listen_host"] = "0.0.0.0"
+        collected["listen_host_derived"] = True
+    collected.setdefault("listen_port", 18443)
+    if "advertised_url" not in collected:
+        advertised_host = host or "127.0.0.1"
+        collected["advertised_url"] = f"http://{advertised_host}:{collected['listen_port']}"
+        collected["advertised_url_derived"] = True
+    if isinstance(collected.get("listen_port"), str) and collected["listen_port"].isdigit():
+        collected["listen_port"] = int(collected["listen_port"])
+    validate_onboarding_values(collected)
+    if confirm_fn is not None:
+        answer = str(confirm_fn(
+            "Continue with these settings? "
+            f"display_name={collected['display_name']}, listen={collected['listen_host']}:{collected['listen_port']}, "
+            f"advertised={collected['advertised_url']}, credential=generated securely [Y/n]: "
+        )).strip().lower()
+        if answer not in {"", "y", "yes"}:
+            raise ValueError("onboarding cancelled")
+    return collected
+
+
+def collect_rotation_values(values: dict[str, object], input_fn: object = input) -> dict[str, object]:
+    collected = dict(values)
+    if "agent_id" not in collected:
+        collected["agent_id"] = str(input_fn("Remote peer ID: ")).strip()
+    validate_onboarding_values({"agent_id": collected["agent_id"]})
+    return collected
+
+
+def confirm_onboarding_values(values: dict[str, object], confirm_fn: object = input) -> None:
+    source = str(values.get("advertised_url_source", "target host"))
+    credential_status = str(values.get("credential_status", "generated securely"))
+    ssh_target = str(values.get("ssh_target", "unknown"))
+    answer = str(confirm_fn(
+        "Continue with these settings? "
+        f"ssh_target={ssh_target}, display_name={values['display_name']}, "
+        f"listen_address={values['listen_host']}, listen_port={values['listen_port']}, "
+        f"advertised_endpoint={values['advertised_url']} ({source}), credential={credential_status} [Y/n]: "
+    )).strip().lower()
+    if answer not in {"", "y", "yes"}:
+        raise ValueError("onboarding cancelled")
+
+
+def prepare_network_plan(args: argparse.Namespace, values: dict[str, object], state: dict[str, object]) -> dict[str, object]:
+    provider = str(state.get("provider", args.network))
+    plan: dict[str, object] = {
+        "provider": provider,
+        "checks": [],
+        "required_changes": [],
+        "will_not_modify": [
+            "SSH configuration",
+            "unrelated firewall rules",
+            "Docker",
+            "unrelated services",
+            "existing agents",
+            "unrelated files",
+        ],
+        "rollback": "Manual only; AgentCom will not uninstall an existing network client. NetBird installed by this workflow is not removed unless ownership is proven and the operator explicitly requests it.",
+        "requires_approval": False,
+        "setup_key_required": False,
+        "install_required": False,
+    }
+    checks = plan["checks"]
+    assert isinstance(checks, list)
+    checks.append(("PASS" if state.get("python_available", True) else "FAIL", "Python available"))
+    checks.append(("PASS" if state.get("runtime_requirements_available", True) else "FAIL", "AgentCom runtime requirements available"))
+    if provider == "direct":
+        checks.append(("PASS", "Direct provider selected; using explicit SSH-target/default endpoint values"))
+        return plan
+    if provider == "tailscale":
+        checks.append(("PASS", "Tailscale provider selected; remote Tailscale IPv4 detection is fail-closed"))
+        return plan
+    installed = bool(state.get("netbird_installed", False))
+    connected = False
+    netbird_ip: str | None = None
+    if installed:
+        status_stdout = str(state.get("netbird_status_stdout", ""))
+        connected = int(state.get("netbird_status_rc", 1)) == 0 and ("connected" in status_stdout.lower() or "connected" in str(state.get("netbird_status_stderr", "")).lower())
+        try:
+            netbird_ip = parse_netbird_interface_json(str(state.get("netbird_interface_json", "")))
+        except ValueError:
+            netbird_ip = None
+    checks.append(("PASS" if installed else "FAIL", "NetBird client installed"))
+    checks.append(("PASS" if connected else "FAIL", "NetBird connected"))
+    if netbird_ip is not None:
+        checks.append(("PASS", f"NetBird private IPv4 detected: {netbird_ip}"))
+        plan["netbird_ipv4"] = netbird_ip
+        plan["network_state"] = "NETBIRD_READY"
+    else:
+        checks.append(("FAIL", "NetBird private IPv4 detected"))
+        plan["network_state"] = "NETBIRD_NOT_READY"
+    if not installed:
+        plan["install_required"] = True
+        plan["requires_approval"] = True
+        plan["required_changes"].extend(["Install NetBird client", "Start/enable NetBird service if required"])
+    if not connected or netbird_ip is None:
+        plan["setup_key_required"] = True
+        plan["requires_approval"] = True
+        plan["required_changes"].extend(["Join the approved NetBird network", "Detect NetBird private IPv4"])
+    plan["required_changes"].extend(["Configure AgentCom listen/advertised endpoint", "Run AgentCom validate and preflight"])
+    if plan["install_required"] and not args.become:
+        plan["admin_required_unavailable"] = True
+    return plan
+
+
+def format_network_plan(plan: dict[str, object], values: dict[str, object]) -> str:
+    provider = str(plan["provider"]).capitalize()
+    lines = ["AgentCom Network Setup", "", f"Selected provider: {provider}", ""]
+    for status, label in plan.get("checks", []):
+        lines.append(f"[{status}] {label}")
+    changes = plan.get("required_changes", [])
+    if changes:
+        lines.extend(["", "Required changes:"])
+        for index, item in enumerate(changes, 1):
+            lines.append(f"{index}. {item}")
+    lines.extend(["", "Will NOT modify:"])
+    for item in plan.get("will_not_modify", []):
+        lines.append(f"- {item}")
+    endpoint = values.get("advertised_url")
+    listen_host = values.get("listen_host")
+    if plan.get("provider") == "netbird" and not plan.get("netbird_ipv4"):
+        listen_host = "pending NetBird setup"
+        endpoint = "pending NetBird setup"
+    elif plan.get("netbird_ipv4"):
+        listen_host = plan["netbird_ipv4"]
+        endpoint = f"http://{plan['netbird_ipv4']}:{values['listen_port']}"
+    credential = "none"
+    if plan.get("setup_key_required"):
+        credential = "generated after approval" if plan.get("netbird_api_credential") == "available" else "NetBird setup-key file required"
+    lines.extend([
+        "",
+        f"Network provider: {plan['provider']}",
+        f"Network state: {plan.get('network_state', 'READY')}",
+        f"NetBird API credential: {plan.get('netbird_api_credential', 'not used')}",
+        f"Enrollment approval required: {'yes' if plan.get('setup_key_required') else 'no'}",
+        f"Enrollment credential: {credential}",
+        f"Privilege requirement: {'admin required' if plan.get('install_required') else 'none detected'}",
+        f"AgentCom listen address: {listen_host}",
+        f"AgentCom advertised endpoint: {endpoint}",
+        f"Rollback: {plan['rollback']}",
+    ])
+    return "\n".join(lines)
+
+
+def confirm_network_plan(plan: dict[str, object], values: dict[str, object], confirm_fn: object = input) -> None:
+    print(format_network_plan(plan, values))
+    answer = str(confirm_fn("Proceed with these changes? [y/N] ")).strip().lower()
+    if answer not in {"y", "yes"}:
+        raise ValueError("network setup cancelled")
+
+
+def build_enrollment_request(args: argparse.Namespace, values: dict[str, object], plan: dict[str, object]) -> dict[str, object]:
+    request_id = "enroll-" + secrets.token_hex(8)
+    return {
+        "request_id": request_id,
+        "state": "PENDING",
+        "agent_id": str(values["agent_id"]),
+        "node_id": str(values["node_id"]),
+        "provider": "netbird",
+        "requested_at": str(int(time_now())),
+        "ssh_target": args.host,
+        "install_required": bool(plan.get("install_required", False)),
+        "setup_required": bool(plan.get("setup_key_required", False)),
+    }
+
+
+def time_now() -> float:
+    return __import__("time").time()
+
+
+def format_enrollment_request(request: dict[str, object]) -> str:
+    return "\n".join([
+        "AgentCom Network Enrollment Request",
+        "",
+        f"Agent: {request['agent_id']}",
+        "Network provider: NetBird",
+        "Requested changes:",
+        "- install NetBird if missing",
+        "- enroll this machine in the AgentCom NetBird network",
+        "- configure AgentCom to use its NetBird private IPv4",
+        "",
+        "No NetBird enrollment credential has been created yet.",
+    ])
+
+
+def confirm_network_enrollment(request: dict[str, object], confirm_fn: object = input) -> dict[str, object]:
+    print(format_enrollment_request(request))
+    answer = str(confirm_fn("Approve network enrollment? [y/N] ")).strip().lower()
+    updated = dict(request)
+    if answer not in {"y", "yes"}:
+        updated["state"] = "REJECTED"
+        raise ValueError("NETBIRD_ENROLLMENT_REJECTED")
+    updated["state"] = "APPROVED"
+    return updated
+
+
+class NetBirdApiError(ValueError):
+    pass
+
+
+class NetBirdApiClient:
+    def __init__(self, base_url: str, token: str, *, timeout: float = 10.0, opener: object | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.timeout = timeout
+        self.opener = opener or urllib.request
+
+    def _request(self, method: str, path: str, payload: dict[str, object] | None = None) -> object:
+        body = None if payload is None else json.dumps(payload, sort_keys=True).encode("utf-8")
+        headers = {
+            "Accept": "application/json",
+            "Authorization": "Token " + self.token,
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(self.base_url + path, data=body, headers=headers, method=method)
+        try:
+            with self.opener.urlopen(request, timeout=self.timeout) as response:
+                raw = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise NetBirdApiError("NETBIRD_API_AUTH_FAILED") from exc
+            raise NetBirdApiError("NETBIRD_SETUP_KEY_CREATE_FAILED") from exc
+        except TimeoutError as exc:
+            raise NetBirdApiError("NETBIRD_SETUP_KEY_CREATE_FAILED: timeout") from exc
+        except OSError as exc:
+            raise NetBirdApiError("NETBIRD_SETUP_KEY_CREATE_FAILED") from exc
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise NetBirdApiError("NETBIRD_SETUP_KEY_CREATE_FAILED") from exc
+
+    def create_one_off_setup_key(self, *, name: str, auto_groups: list[str]) -> dict[str, str]:
+        payload: dict[str, object] = {
+            "name": name,
+            "type": "one-off",
+            "expires_in": NETBIRD_SETUP_KEY_EXPIRATION_SECONDS,
+            "auto_groups": auto_groups,
+            "usage_limit": 1,
+            "ephemeral": False,
+            "allow_extra_dns_labels": False,
+        }
+        data = self._request("POST", "/api/setup-keys", payload)
+        if not isinstance(data, dict):
+            raise NetBirdApiError("NETBIRD_SETUP_KEY_CREATE_FAILED")
+        if data.get("type") != "one-off" or data.get("ephemeral") is not False:
+            raise NetBirdApiError("NETBIRD_SETUP_KEY_CREATE_FAILED")
+        key_id = data.get("id")
+        setup_key = data.get("key")
+        if not isinstance(key_id, (str, int)) or not isinstance(setup_key, str) or not setup_key.strip() or any(char.isspace() for char in setup_key):
+            raise NetBirdApiError("NETBIRD_SETUP_KEY_CREATE_FAILED")
+        return {"id": str(key_id), "key": setup_key}
+
+    def delete_setup_key(self, key_id: str) -> bool:
+        if not key_id:
+            return False
+        try:
+            self._request("DELETE", f"/api/setup-keys/{key_id}")
+            return True
+        except NetBirdApiError:
+            return False
+
+
+def write_temp_netbird_setup_key(setup_key: str) -> Path:
+    fd, raw_path = tempfile.mkstemp(prefix=".agentcom-netbird-", suffix=".setup-key")
+    path = Path(raw_path)
+    try:
+        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(setup_key)
+            handle.write("\n")
+        return path
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        path.unlink(missing_ok=True)
+        raise
+
+
+def create_approved_netbird_setup_key(args: argparse.Namespace, values: dict[str, object], plan: dict[str, object], *, api_client: NetBirdApiClient | None = None) -> tuple[Path, str, NetBirdApiClient]:
+    if args.netbird_api_token_file is None:
+        raise ValueError("NETBIRD_API_TOKEN_REQUIRED")
+    request = build_enrollment_request(args, values, plan)
+    approved = confirm_network_enrollment(request, input)
+    approved["state"] = "ENROLLING"
+    token = read_netbird_api_token(args.netbird_api_token_file)
+    client = api_client or NetBirdApiClient(args.netbird_api_url, token)
+    try:
+        created = client.create_one_off_setup_key(name=f"agentcom-{approved['request_id']}", auto_groups=list(args.netbird_auto_group))
+    except NetBirdApiError:
+        approved["state"] = "FAILED"
+        raise
+    try:
+        key_path = write_temp_netbird_setup_key(created["key"])
+    except Exception:
+        client.delete_setup_key(created["id"])
+        approved["state"] = "FAILED"
+        raise
+    return key_path, created["id"], client
+
+
+def apply_network_provider(args: argparse.Namespace, values: dict[str, object], runner: object) -> tuple[dict[str, object], dict[str, object] | None]:
+    if args.network == "direct":
+        return values, prepare_network_plan(args, values, {"provider": "direct"})
+    if args.network == "tailscale":
+        tailscale_ipv4 = detect_tailscale_ipv4(args, runner)
+        return apply_preferred_tailscale(values, tailscale_ipv4), prepare_network_plan(args, values, {"provider": "tailscale"})
+    state = detect_network_state(args, runner)
+    plan = prepare_network_plan(args, values, state)
+    plan["netbird_api_credential"] = "available" if args.netbird_api_token_file is not None else "unavailable"
+    if args.check:
+        return values, plan
+    if plan.get("admin_required_unavailable"):
+        raise ValueError("NETBIRD_INSTALL_REQUIRES_ADMIN")
+    if plan.get("setup_key_required") and args.netbird_setup_key_file is None and args.netbird_api_token_file is None:
+        raise ValueError("NETBIRD_API_TOKEN_REQUIRED")
+    if plan.get("requires_approval"):
+        confirm_network_plan(plan, values, input)
+    updated = dict(values)
+    updated["netbird_install_required"] = bool(plan.get("install_required", False))
+    updated["netbird_setup_required"] = bool(plan.get("setup_key_required", False))
+    if plan.get("netbird_ipv4"):
+        updated = apply_netbird_network(updated, str(plan["netbird_ipv4"]))
+    else:
+        updated["listen_host"] = "pending NetBird setup"
+        updated["advertised_url"] = "pending NetBird setup"
+        updated["advertised_url_source"] = "NetBird wt0 IPv4 after approved setup"
+    return updated, plan
+
+
+def create_netbird_enrollment_state_file() -> Path:
+    fd, raw_path = tempfile.mkstemp(prefix=".agentcom-netbird-enrollment-", suffix=".json")
+    os.fchmod(fd, 0o600)
+    os.close(fd)
+    return Path(raw_path)
+
+
+def netbird_enrollment_consumed(state_path: Path | None) -> bool:
+    if state_path is None:
+        return False
+    try:
+        content = state_path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    if not content.strip():
+        return False
+    try:
+        state = json.loads(content)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(state, dict) and state.get("netbird_enrollment") == NETBIRD_ENROLLMENT_CONSUMED
+
+
+def cleanup_unused_netbird_setup_key(api_client: NetBirdApiClient | None, key_id: str | None) -> str:
+    if api_client is None or key_id is None:
+        return "not needed"
+    return "deleted" if api_client.delete_setup_key(key_id) else "not confirmed"
+
+
+def provision_controller_credential(args: argparse.Namespace) -> Path | None:
+    if args.remove or args.check:
+        return None
+    if args.credential_file is not None:
+        return args.credential_file.resolve()
+    return generate_credential_file()
+
+
+def run(argv: list[str] | None = None, *, runner: object = subprocess.run, environ: dict[str, str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    credential_path = None
+    generated_netbird_setup_key_path: Path | None = None
+    netbird_enrollment_state_path: Path | None = None
+    netbird_setup_key_id: str | None = None
+    netbird_api_client: NetBirdApiClient | None = None
+    netbird_key_consumed = False
+    try:
+        values = _validate_args(args)
+        if not shutil_which("ansible-playbook", environ):
+            print("agentcom-rehearse: ansible-playbook is unavailable on this controller", file=sys.stderr)
+            return 127
+        if args.rotate_credential:
+            values = collect_rotation_values(values)
+            confirm_client_credential_provisioning(values, args, input)
+            ensure_client_credential_writable(str(values["agent_id"]), args.client_credential_store, overwrite=True)
+            credential_path = provision_controller_credential(args)
+            if credential_path is not None:
+                values = dict(values)
+                values["credential_src"] = str(credential_path)
+        elif not args.remove:
+            values = collect_onboarding_values(values, host=args.host)
+            values, network_plan = apply_network_provider(args, values, runner)
+            if args.network == "netbird" and args.check:
+                print(format_network_plan(network_plan or {}, values))
+                return 0
+            values["ssh_target"] = args.host
+            values["credential_status"] = "explicit file" if args.credential_file is not None else "generated securely"
+            confirm_onboarding_values(values, input)
+            credential_path = provision_controller_credential(args)
+            if credential_path is not None:
+                values = dict(values)
+                values["credential_src"] = str(credential_path)
+            if args.provision_client_credential:
+                confirm_client_credential_provisioning(values, args, input)
+                ensure_client_credential_writable(str(values["agent_id"]), args.client_credential_store, overwrite=False)
+            if args.network == "netbird" and network_plan and network_plan.get("setup_key_required"):
+                if args.netbird_setup_key_file is not None:
+                    request = build_enrollment_request(args, values, network_plan)
+                    confirm_network_enrollment(request, input)
+                else:
+                    generated_netbird_setup_key_path, netbird_setup_key_id, netbird_api_client = create_approved_netbird_setup_key(args, values, network_plan)
+                    netbird_enrollment_state_path = create_netbird_enrollment_state_file()
+                    values = dict(values)
+                    values["netbird_setup_key_src"] = str(generated_netbird_setup_key_path)
+                    values["netbird_enrollment_state_path"] = str(netbird_enrollment_state_path)
+        command = _command(args, values)
+    except (EOFError, ValueError) as exc:
+        netbird_key_consumed = netbird_enrollment_consumed(netbird_enrollment_state_path)
+        if netbird_api_client is not None and netbird_setup_key_id is not None and not netbird_key_consumed:
+            cleanup_status = cleanup_unused_netbird_setup_key(netbird_api_client, netbird_setup_key_id)
+            print(f"[agentcom-rehearse] NetBird setup-key cleanup attempted: {cleanup_status}", file=sys.stderr)
+        if generated_netbird_setup_key_path is not None:
+            generated_netbird_setup_key_path.unlink(missing_ok=True)
+        if credential_path is not None and args.credential_file is None:
+            credential_path.unlink(missing_ok=True)
+        if netbird_enrollment_state_path is not None:
+            netbird_enrollment_state_path.unlink(missing_ok=True)
+        print(f"agentcom-rehearse: {exc}", file=sys.stderr)
+        return 2
+    except BaseException:
+        netbird_key_consumed = netbird_enrollment_consumed(netbird_enrollment_state_path)
+        if netbird_api_client is not None and netbird_setup_key_id is not None and not netbird_key_consumed:
+            cleanup_status = cleanup_unused_netbird_setup_key(netbird_api_client, netbird_setup_key_id)
+            print(f"[agentcom-rehearse] NetBird setup-key cleanup attempted: {cleanup_status}", file=sys.stderr)
+        if generated_netbird_setup_key_path is not None:
+            generated_netbird_setup_key_path.unlink(missing_ok=True)
+        if credential_path is not None and args.credential_file is None:
+            credential_path.unlink(missing_ok=True)
+        if netbird_enrollment_state_path is not None:
+            netbird_enrollment_state_path.unlink(missing_ok=True)
+        raise
+    print(f"[agentcom-rehearse] invoking {'removal' if args.remove else 'deployment'} playbook for {args.ssh_user}@{args.host}")
+    try:
+        result = runner(command, check=False)
+        netbird_key_consumed = netbird_enrollment_consumed(netbird_enrollment_state_path)
+        if result.returncode == 0:
+            print("[agentcom-rehearse] Ansible completed successfully")
+            if args.provision_client_credential and credential_path is not None:
+                client_path = write_client_credential(str(values["agent_id"]), credential_path, args.client_credential_store, overwrite=args.rotate_credential)
+                print(f"[agentcom-rehearse] client credential stored for peer {values['agent_id']}: {client_path}")
+        else:
+            print(f"[agentcom-rehearse] Ansible failed with exit code {result.returncode}", file=sys.stderr)
+            if netbird_api_client is not None and netbird_setup_key_id is not None and not netbird_key_consumed:
+                cleanup_status = cleanup_unused_netbird_setup_key(netbird_api_client, netbird_setup_key_id)
+                print(f"[agentcom-rehearse] NetBird setup-key cleanup attempted: {cleanup_status}", file=sys.stderr)
+        return int(result.returncode)
+    except BaseException:
+        netbird_key_consumed = netbird_enrollment_consumed(netbird_enrollment_state_path)
+        if netbird_api_client is not None and netbird_setup_key_id is not None and not netbird_key_consumed:
+            cleanup_status = cleanup_unused_netbird_setup_key(netbird_api_client, netbird_setup_key_id)
+            print(f"[agentcom-rehearse] NetBird setup-key cleanup attempted: {cleanup_status}", file=sys.stderr)
+        raise
+    finally:
+        if credential_path is not None and args.credential_file is None:
+            credential_path.unlink(missing_ok=True)
+        if generated_netbird_setup_key_path is not None:
+            generated_netbird_setup_key_path.unlink(missing_ok=True)
+        if netbird_enrollment_state_path is not None:
+            netbird_enrollment_state_path.unlink(missing_ok=True)
+
+
+def shutil_which(command: str, environ: dict[str, str] | None = None) -> str | None:
+    path_value = (environ or os.environ).get("PATH", os.defpath)
+    for directory in path_value.split(os.pathsep):
+        candidate = Path(directory) / command
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ "$#" -eq 0 ]; then
+  exec python3 "$SCRIPT_DIR/agentcom_product.py" workspace
+fi
+case "${1:-}" in
+  --version|-V)
+    exec python3 "$SCRIPT_DIR/agentcom_product.py" "$@"
+    ;;
+esac
+if [ "${1:-}" = "operator" ]; then
+  shift
+  exec python3 "$SCRIPT_DIR/agentcom_tui.py" --pairing-operator "$@"
+fi
+case "${1:-}" in
+  discover|connect|disconnect|credentials|connections|llm|room|version|status|update|workspace|web)
+    exec python3 "$SCRIPT_DIR/agentcom_product.py" "$@"
+    ;;
+esac
+exec python3 "$SCRIPT_DIR/agentcom_tui.py" "$@"

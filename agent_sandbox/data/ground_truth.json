@@ -1,0 +1,25 @@
+{
+  "T01": {
+    "direction": "harm",
+    "approx_or": 1.8
+  },
+  "T02": {
+    "direction": "protect",
+    "approx_or": 0.45
+  },
+  "T03": {
+    "direction": "protect",
+    "approx_or": 0.28
+  },
+  "T04": {
+    "direction": "null",
+    "approx_or": 1.05
+  },
+  "T05": {
+    "direction": "harm",
+    "approx_or": 2.9
+  },
+  "T06": {
+    "direction": "mixed"
+  }
+}

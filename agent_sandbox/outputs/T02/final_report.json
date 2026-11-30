@@ -1,0 +1,16 @@
+{
+  "stage": "6_report",
+  "trial_id": "T02",
+  "acronym": "LOWTV",
+  "feasibility_score": 1.0,
+  "passes": true,
+  "crude_or": 0.274,
+  "adjusted_or": 0.178,
+  "agreement": "directional_only",
+  "timestamp": 1782912187.6929846,
+  "stage_time": 0.01015925407409668,
+  "ground_truth": {
+    "direction": "protect",
+    "approx_or": 0.45
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "trial_id": "T02",
+  "acronym": "LOWTV",
+  "full_name": "Toy LOWTV Trial",
+  "exposure_column": "low_tidal",
+  "outcome_column": "mortality_28d",
+  "eligibility": [
+    "sofa < 15"
+  ],
+  "confounders": [
+    "age",
+    "sex",
+    "sofa",
+    "admission_year"
+  ],
+  "primary_endpoint": "28-day mortality",
+  "ground_truth_effect": {
+    "direction": "protect",
+    "approx_or": 0.45
+  },
+  "notes": "Clear protective effect. Low confounding.",
+  "created_at": "2026-07-01T13:21:46.900887",
+  "version": "sandbox-v1"
+}

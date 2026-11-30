@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import secrets
+import stat
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from signing_tools import minisign_change_password  # noqa: E402
+
+
+def fail(message: str) -> None:
+    print(f"FAIL: {message}")
+    raise SystemExit(1)
+
+
+def read_admin_token(path: str) -> str:
+    p = Path(path)
+    if not p.exists() or stat.S_IMODE(p.stat().st_mode) not in {0o600, 0o400}:
+        fail("admin credential file missing or not private")
+    return p.read_text(encoding="utf-8").strip()
+
+
+def request_json(method: str, url: str, token: str, body: dict | None = None) -> dict:
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="connexin-admin")
+    parser.add_argument("--service-url", default=os.environ.get("CONNEXIN_ADMIN_URL", "http://127.0.0.1:8080"))
+    parser.add_argument("--credential-file", default=os.environ.get("CONNEXIN_ADMIN_CREDENTIAL_FILE", ""))
+    sub = parser.add_subparsers(dest="command")
+    invite = sub.add_parser("invite")
+    invite.add_argument("--edition", choices=["runtime", "admin"], required=True)
+    invite.add_argument("--channel", choices=["stable", "beta"], required=True)
+    invite.add_argument("--expires-seconds", type=int, default=86400)
+    invite.add_argument("--output-file")
+    for name in ("invitations", "devices", "audit", "health", "releases"):
+        sub.add_parser(name)
+    revoke = sub.add_parser("revoke")
+    revoke.add_argument("--device-id", required=True)
+    prep = sub.add_parser("prepare-delivery")
+    prep.add_argument("--release", required=True)
+    prep.add_argument("--recipient-label", required=True)
+    prep.add_argument("--output", required=True)
+    prep.add_argument("--edition", choices=["runtime", "admin"], default="runtime")
+    prep.add_argument("--channel", choices=["stable", "beta"], default="stable")
+    signing = sub.add_parser("signing-key")
+    signing_sub = signing.add_subparsers(dest="signing_command")
+    change_password = signing_sub.add_parser("change-password")
+    change_password.add_argument("--secret-key", required=True)
+    change_password.add_argument("--public-key", required=True)
+    args = parser.parse_args()
+    if args.command == "signing-key":
+        if args.signing_command == "change-password":
+            minisign_change_password(Path(args.secret_key), Path(args.public_key))
+            return 0
+        signing.print_help()
+        return 0
+    if args.command == "health":
+        print(json.dumps(request_json("GET", args.service_url + "/health", ""), indent=2))
+        return 0
+    token = read_admin_token(args.credential_file)
+    if args.command == "invite":
+        body = {"edition": args.edition, "channel": args.channel, "expires_in_seconds": args.expires_seconds}
+        data = request_json("POST", args.service_url + "/admin/invitations", token, body)
+        code = data["invitation_code"]
+        if args.output_file:
+            p = Path(args.output_file)
+            p.write_text(code + "\n", encoding="utf-8")
+            p.chmod(0o600)
+            print("PASS: invitation written once to private output file")
+        else:
+            print("Invitation code, display once:")
+            print(code)
+        return 0
+    if args.command == "prepare-delivery":
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in args.recipient_label + args.release):
+            fail("invalid delivery metadata")
+        out = Path(args.output)
+        out.mkdir(parents=True, exist_ok=True)
+        receipt = {
+            "release": args.release,
+            "recipient_label": args.recipient_label,
+            "created_at": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+            "issuer": "connexin-admin",
+            "edition": args.edition,
+            "channel": args.channel,
+            "delivery_id": "del_" + secrets.token_hex(16),
+            "note": "This non-secret receipt is not access control and does not prevent redistribution.",
+        }
+        payload = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+        receipt_path = out / "delivery-receipt.json"
+        receipt_path.write_text(payload, encoding="utf-8")
+        receipt_path.chmod(0o644)
+        (out / "delivery-receipt.json.sha256").write_text(hashlib.sha256(payload.encode("utf-8")).hexdigest() + "  delivery-receipt.json\n", encoding="utf-8")
+        print("PASS: non-secret delivery receipt prepared")
+        return 0
+    if args.command == "revoke":
+        if input("Type REVOKE to confirm: ") != "REVOKE":
+            fail("revocation not confirmed")
+        print(json.dumps(request_json("POST", args.service_url + f"/admin/devices/{args.device_id}/revoke", token, {}), indent=2))
+        return 0
+    endpoint = {"invitations": "/admin/invitations", "devices": "/admin/devices", "audit": "/admin/audit", "releases": "/releases/manifest"}.get(args.command)
+    if not endpoint:
+        parser.print_help()
+        return 0
+    print(json.dumps(request_json("GET", args.service_url + endpoint, token), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

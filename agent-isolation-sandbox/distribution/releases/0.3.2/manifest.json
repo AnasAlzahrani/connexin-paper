@@ -1,0 +1,85 @@
+{
+  "artifacts": {
+    "external-edge": {
+      "architecture": "x86_64",
+      "archive": "external-edge-0.3.2-x86_64.tar.zst",
+      "channel": "stable",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:a9589b7dea03825b493ce951d9e874476e2424cd75d702a33bc791eeefc11246",
+      "image_tag": "connexin/external-edge:0.3.2-stable-runtime",
+      "service": "external-edge",
+      "sha256": "55d0441b8d3ec735a91793ad303face0ae490fcc376b72a29e5ea9180df23451",
+      "size_bytes": 62155302,
+      "version": "0.3.2"
+    },
+    "gateway": {
+      "architecture": "x86_64",
+      "archive": "gateway-0.3.2-x86_64.tar.zst",
+      "channel": "stable",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:239a29d172465bd36a837b179a950e86922f65beaa9a4d2a9985c5cd217a44f7",
+      "image_tag": "connexin/gateway:0.3.2-stable-runtime",
+      "service": "gateway",
+      "sha256": "cd1e5ca7902e94fd39a057114851e964d287ba3bd9d2e63377e8439f6563156c",
+      "size_bytes": 58802676,
+      "version": "0.3.2"
+    },
+    "message-bus": {
+      "architecture": "x86_64",
+      "archive": "message-bus-0.3.2-x86_64.tar.zst",
+      "channel": "stable",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:df3bea9ba3019a2747160b8563bd68053202a75347c20a58fa9c56df441d3b08",
+      "image_tag": "connexin/message-bus:0.3.2-stable-runtime",
+      "service": "message-bus",
+      "sha256": "5e07b3b3260502739ee6ca7b6b67400c165607c2300b1326aed436a4e51705a8",
+      "size_bytes": 58287577,
+      "version": "0.3.2"
+    },
+    "reviewer": {
+      "architecture": "x86_64",
+      "archive": "reviewer-0.3.2-x86_64.tar.zst",
+      "channel": "stable",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:d8b15e1c63852ed8b7c883b4de594e9d5e7fc0f7a9a4ed53ace49025d9c14b3e",
+      "image_tag": "connexin/reviewer:0.3.2-stable-runtime",
+      "service": "reviewer",
+      "sha256": "c9be9355949ac35c127d1831d2bd6b2bf7c39c60b29b14a11e31bf9ecc0131ea",
+      "size_bytes": 58290763,
+      "version": "0.3.2"
+    },
+    "worker": {
+      "architecture": "x86_64",
+      "archive": "worker-0.3.2-x86_64.tar.zst",
+      "channel": "stable",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:c9593571b43d7d89f5467b9c0f1458f15d20124f3ef911261182fa78cceb866c",
+      "image_tag": "connexin/worker:0.3.2-stable-runtime",
+      "service": "worker",
+      "sha256": "24f5df43df2e518794ac714cf6bdb957274f03d7e08e8ddcd2bd18e77524c30d",
+      "size_bytes": 58293770,
+      "version": "0.3.2"
+    }
+  },
+  "bundle_kind": "full",
+  "channel": "stable",
+  "created_at": "2026-07-29T04:59:01.254696+00:00",
+  "edition": "runtime",
+  "integrity": {
+    "sha256": "sha256:3909ba05f2c5a9a7e811a2e3114bde66a151419a1d03586ba3e191a6a5d406b9"
+  },
+  "name": "connexin",
+  "platforms_declared": [
+    "x86_64"
+  ],
+  "platforms_live_tested": [
+    "x86_64"
+  ],
+  "schema_version": "connexin.signed-bundle.v1",
+  "version": "0.3.2"
+}

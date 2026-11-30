@@ -1,0 +1,95 @@
+name: connexin-a2a-external-edge
+services:
+  a2a_external_edge:
+    build: ./a2a_external_edge
+    env_file:
+    - .env.a2a.external
+    environment:
+      A2A_EDGE_PROFILE: external
+      A2A_PUBLIC_URL: https://connexin.tail0a1917.ts.net/a2a
+      A2A_ALLOWED_REMOTE_CARD_URLS: http://a2a_external_edge:8080/.well-known/agent-card.json,https://connexin.tail0a1917.ts.net/.well-known/agent-card.json
+      A2A_EDGE_ALLOWED_TOKEN_FILE: /run/secrets/a2a_edge_allowed_token
+      A2A_EDGE_FORBIDDEN_TOKEN_FILE: /run/secrets/a2a_edge_forbidden_token
+      CONNEXIN_GATEWAY_TOKEN_FILE: /run/secrets/connexin_gateway_token
+    secrets:
+    - source: a2a_edge_allowed_token
+      uid: '10001'
+      mode: 256
+    - source: a2a_edge_forbidden_token
+      uid: '10001'
+      mode: 256
+    - source: connexin_gateway_token
+      uid: '10001'
+      mode: 256
+    extra_hosts:
+    - host.docker.internal:host-gateway
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    ports:
+    - 127.0.0.1:19090:8080
+    networks:
+      a2a_external_edge_net:
+        ipv4_address: 172.30.90.10
+    image: sha256:58b589da0d996b6def78cb98688a14de8fc6bf5e1b1f23425661ec7df4660451
+  a2a_conformance_peer:
+    build: ./a2a_external_edge
+    command:
+    - python3
+    - -c
+    - import time; time.sleep(2147483647)
+    env_file:
+    - .env.a2a.external
+    environment:
+      A2A_EDGE_PROFILE: external
+      A2A_PUBLIC_URL: https://connexin.tail0a1917.ts.net/a2a
+      A2A_ALLOWED_REMOTE_CARD_URLS: http://a2a_external_edge:8080/.well-known/agent-card.json,https://connexin.tail0a1917.ts.net/.well-known/agent-card.json
+      A2A_EDGE_ALLOWED_TOKEN_FILE: /run/secrets/a2a_edge_allowed_token
+      A2A_EDGE_FORBIDDEN_TOKEN_FILE: /run/secrets/a2a_edge_forbidden_token
+      CONNEXIN_GATEWAY_TOKEN_FILE: /run/secrets/connexin_gateway_token
+    secrets:
+    - source: a2a_edge_allowed_token
+      uid: '10001'
+      mode: 256
+    - source: a2a_edge_forbidden_token
+      uid: '10001'
+      mode: 256
+    - source: connexin_gateway_token
+      uid: '10001'
+      mode: 256
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    networks:
+      a2a_external_edge_net:
+        ipv4_address: 172.30.90.20
+    depends_on:
+    - a2a_external_edge
+    image: sha256:c57fdc0dbadf8227cfb6c11445f1209c73d656376b8076ae9b5c4883b0878fb1
+secrets:
+  a2a_edge_allowed_token:
+    file: ./secrets/a2a_edge_allowed_token
+  a2a_edge_forbidden_token:
+    file: ./secrets/a2a_edge_forbidden_token
+  connexin_gateway_token:
+    file: ./secrets/connexin_gateway_token
+networks:
+  a2a_external_edge_net:
+    driver: bridge
+    ipam:
+      config:
+      - subnet: 172.30.90.0/24

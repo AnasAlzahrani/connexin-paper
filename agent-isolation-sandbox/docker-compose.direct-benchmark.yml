@@ -1,0 +1,14 @@
+services:
+  worker:
+    networks:
+      - alpha_net
+      - direct_benchmark_net
+
+  reviewer:
+    networks:
+      - beta_net
+      - direct_benchmark_net
+
+networks:
+  direct_benchmark_net:
+    driver: bridge

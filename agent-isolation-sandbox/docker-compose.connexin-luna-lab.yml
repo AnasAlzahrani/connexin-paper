@@ -1,0 +1,147 @@
+name: connexin-luna-lab
+services:
+  external_edge:
+    build: ./connexin_luna_lab
+    image: endoglin-connexin-lab:20260906-v2
+    environment:
+      LAB_ROLE: external_edge
+      LAB_PORT: '8080'
+      GATEWAY_URL: http://gateway:8080
+      LAB_BEARER_TOKEN_FILE: /run/secrets/lab_bearer_token
+      LAB_HMAC_SECRET_FILE: /run/secrets/lab_hmac_secret
+      LAB_AUDIT_FILE: /tmp/connexin-luna-lab-audit.jsonl
+    secrets:
+    - source: lab_bearer_token
+      uid: '10001'
+      mode: 256
+    - source: lab_hmac_secret
+      uid: '10001'
+      mode: 256
+    ports:
+    - 127.0.0.1:19290:8080
+    networks:
+      edge_net: {}
+      gateway_net: {}
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    privileged: false
+  gateway:
+    build: ./connexin_luna_lab
+    image: sha256:3aad149fcde093d001fa775a7c7d2287a19730207104203f1545b931916c0671
+    environment:
+      LAB_ROLE: gateway
+      LAB_PORT: '8080'
+      MESSAGE_BUS_URL: http://message_bus:8080
+      LAB_AUDIT_FILE: /tmp/connexin-luna-lab-audit.jsonl
+    networks:
+      gateway_net: {}
+      bus_gateway_net: {}
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    privileged: false
+  message_bus:
+    build: ./connexin_luna_lab
+    image: sha256:3aad149fcde093d001fa775a7c7d2287a19730207104203f1545b931916c0671
+    environment:
+      LAB_ROLE: message_bus
+      LAB_PORT: '8080'
+      LAB_AUDIT_FILE: /tmp/connexin-luna-lab-audit.jsonl
+    networks:
+      bus_gateway_net: {}
+      bus_worker_net: {}
+      bus_reviewer_net: {}
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    privileged: false
+  worker:
+    build: ./connexin_luna_lab
+    image: sha256:3aad149fcde093d001fa775a7c7d2287a19730207104203f1545b931916c0671
+    environment:
+      LAB_ROLE: worker
+      LAB_STATE_DIRECTORY: /var/lib/connexin-lab/worker
+      LAB_PORT: '8080'
+      MESSAGE_BUS_URL: http://message_bus:8080
+      OPENROUTER_API_KEY_FILE: /run/secrets/connexin_openrouter_api_key
+      LAB_AUDIT_FILE: /tmp/connexin-luna-lab-audit.jsonl
+    secrets:
+    - source: connexin_openrouter_api_key
+      uid: '10001'
+      mode: 256
+    networks:
+      bus_worker_net: {}
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    privileged: false
+    volumes:
+    - /var/lib/endoglin-connexin/worker-receipts:/var/lib/connexin-lab/worker
+  reviewer:
+    build: ./connexin_luna_lab
+    image: sha256:3aad149fcde093d001fa775a7c7d2287a19730207104203f1545b931916c0671
+    environment:
+      LAB_ROLE: reviewer
+      LAB_PORT: '8080'
+      MESSAGE_BUS_URL: http://message_bus:8080
+      LAB_AUDIT_FILE: /tmp/connexin-luna-lab-audit.jsonl
+    networks:
+      bus_reviewer_net: {}
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+    - /tmp
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    privileged: false
+secrets:
+  lab_bearer_token:
+    file: ./.connexin-luna-lab/secrets/lab_bearer_token
+  lab_hmac_secret:
+    file: ./.connexin-luna-lab/secrets/lab_hmac_secret
+  connexin_openrouter_api_key:
+    file: /root/.config/connexin-luna-lab/secrets/openrouter_api_key
+networks:
+  edge_net:
+    driver: bridge
+  gateway_net:
+    driver: bridge
+  bus_gateway_net:
+    driver: bridge
+  bus_worker_net:
+    driver: bridge
+  bus_reviewer_net:
+    driver: bridge

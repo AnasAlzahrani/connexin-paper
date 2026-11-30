@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-communication-mvp.local/contracts/notification.v1.json",
+  "title": "Notification v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "notification_id",
+    "task_id",
+    "event",
+    "data",
+    "created_at"
+  ],
+  "properties": {
+    "notification_id": {
+      "type": "string",
+      "pattern": "^note_[0-9a-f]+$"
+    },
+    "task_id": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^task_[0-9a-f]+$"
+        }
+      ]
+    },
+    "event": {
+      "type": "string",
+      "enum": [
+        "task.created",
+        "task.state_changed",
+        "message.routed",
+        "interaction.status_changed",
+        "route.denied",
+        "replay.rejected",
+        "identity.invalid",
+        "signature.invalid",
+        "connection.requested",
+        "connection.approved",
+        "connection.denied"
+      ]
+    },
+    "data": {
+      "type": "object"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

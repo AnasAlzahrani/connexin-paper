@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import secrets
+import stat
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent
+COMPOSE = ROOT / "docker-compose.connexin-luna-lab.yml"
+STATE = ROOT / ".connexin-luna-lab"
+SECRETS = STATE / "secrets"
+SSH_KEY = STATE / "ssh" / "connexin_luna_lab_tunnel"
+REMOTE = "omar@138.68.59.100"
+DEPLOY_KEY = Path("/root/.ssh/connexin_tgfb_luna_deploy")
+REMOTE_DIR = "/home/omar/tgfb-luna-lab"
+REMOTE_SECRET_DIR = "/home/omar/.config/tgfb-luna-lab/secrets"
+
+
+def run(args, *, check=True, input_text=None, capture=False):
+    result = subprocess.run(args, cwd=ROOT, text=True, input=input_text, capture_output=capture, check=False)
+    if check and result.returncode != 0:
+        if capture:
+            sys.stderr.write((result.stderr or result.stdout or "command failed")[-2000:])
+        raise SystemExit(result.returncode)
+    return result
+
+
+def compose(*args, capture=False, check=True):
+    return run(["docker", "compose", "-p", "connexin-luna-lab", "-f", str(COMPOSE), *args], capture=capture, check=check)
+
+
+def safe_write_secret(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(value + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def ensure_secrets() -> None:
+    SECRETS.mkdir(parents=True, exist_ok=True)
+    os.chmod(SECRETS, 0o700)
+    for name in ("lab_bearer_token", "lab_hmac_secret"):
+        path = SECRETS / name
+        if not path.exists():
+            safe_write_secret(path, secrets.token_urlsafe(48))
+        os.chmod(path, 0o600)
+
+
+def ssh_base():
+    return ["ssh", "-i", str(DEPLOY_KEY), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", REMOTE]
+
+
+def scp_to_remote(local: Path, remote: str) -> None:
+    run(["scp", "-i", str(DEPLOY_KEY), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", str(local), f"{REMOTE}:{remote}"])
+
+
+def deploy_tgfb() -> None:
+    run([*ssh_base(), f"mkdir -p {REMOTE_DIR} {REMOTE_SECRET_DIR} && chmod 700 {REMOTE_SECRET_DIR}"])
+    scp_to_remote(ROOT / "tgfb_luna_lab" / "tgfb_luna_demo.py", f"{REMOTE_DIR}/tgfb_luna_demo.py")
+    run([*ssh_base(), f"chmod 700 {REMOTE_DIR} && chmod 755 {REMOTE_DIR}/tgfb_luna_demo.py"])
+    for name in ("lab_bearer_token", "lab_hmac_secret"):
+        scp_to_remote(SECRETS / name, f"{REMOTE_SECRET_DIR}/{name}")
+    run([*ssh_base(), f"chmod 600 {REMOTE_SECRET_DIR}/lab_bearer_token {REMOTE_SECRET_DIR}/lab_hmac_secret"])
+
+
+def setup_tunnel_key() -> None:
+    SSH_KEY.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(SSH_KEY.parent, 0o700)
+    if not SSH_KEY.exists():
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(SSH_KEY), "-C", "connexin-luna-lab-tunnel"])
+        os.chmod(SSH_KEY, 0o600)
+    pub = SSH_KEY.with_suffix(".pub").read_text(encoding="utf-8").strip()
+    marker = "connexin-luna-lab-tunnel"
+    entry = f'restrict,port-forwarding,permitlisten="127.0.0.1:29290",command="printf connexin-luna-lab-tunnel-only" {pub}'
+    script = (
+        "set -eu; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys; "
+        f"grep -v '{marker}' ~/.ssh/authorized_keys > ~/.ssh/authorized_keys.tmp; "
+        f"printf '%s\\n' '{entry}' >> ~/.ssh/authorized_keys.tmp; "
+        "mv ~/.ssh/authorized_keys.tmp ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys"
+    )
+    run([*ssh_base(), script])
+
+
+def start_tunnel() -> None:
+    pidfile = STATE / "ssh" / "tunnel.pid"
+    if pidfile.exists():
+        try:
+            os.kill(int(pidfile.read_text().strip()), 15)
+        except OSError:
+            pass
+        pidfile.unlink(missing_ok=True)
+    cmd = [
+        "ssh", "-i", str(SSH_KEY), "-f", "-N", "-T",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=2",
+        "-R", "127.0.0.1:29290:127.0.0.1:19290",
+        REMOTE,
+    ]
+    proc = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise SystemExit("FAIL: restricted SSH reverse tunnel did not start")
+    time.sleep(2)
+    listener = run([*ssh_base(), "ss -ltn | grep -q '127.0.0.1:29290'"], check=False)
+    if listener.returncode != 0:
+        raise SystemExit("FAIL: restricted SSH reverse tunnel listener was not present on TGF-b")
+    pgrep = run(["pgrep", "-f", "127.0.0.1:29290:127.0.0.1:19290"], check=False, capture=True)
+    pidfile.parent.mkdir(parents=True, exist_ok=True)
+    pid = (pgrep.stdout or "").splitlines()[0] if pgrep.stdout else ""
+    pidfile.write_text(pid, encoding="utf-8")
+
+
+def start() -> None:
+    ensure_secrets()
+    deploy_tgfb()
+    setup_tunnel_key()
+    compose("up", "-d", "--build")
+    start_tunnel()
+    print("PASS: connexin-luna-lab started and restricted tunnel requested")
+
+
+def stop() -> None:
+    pidfile = STATE / "ssh" / "tunnel.pid"
+    if pidfile.exists():
+        try:
+            os.kill(int(pidfile.read_text().strip()), 15)
+        except OSError:
+            pass
+        pidfile.unlink(missing_ok=True)
+    compose("down", check=False)
+    print("PASS: connexin-luna-lab stopped")
+
+
+def status() -> None:
+    compose("ps")
+    tunnel = "stopped"
+    pidfile = STATE / "ssh" / "tunnel.pid"
+    if pidfile.exists():
+        try:
+            os.kill(int(pidfile.read_text().strip()), 0)
+            tunnel = "running"
+        except OSError:
+            tunnel = "stale"
+    print(f"ssh_reverse_tunnel: {tunnel}")
+
+
+def watcher() -> None:
+    compose("logs", "-f", "--tail", "80")
+
+
+def demo() -> None:
+    run([*ssh_base(), f"python3 {REMOTE_DIR}/tgfb_luna_demo.py"])
+
+
+def verify() -> None:
+    run(["python3", "verifier/connexin_luna_lab_validation.py"])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Connexin Luna lab controls")
+    parser.add_argument("command", choices=["start", "stop", "status", "watch", "demo", "verify"])
+    args = parser.parse_args()
+    {"start": start, "stop": stop, "status": status, "watch": watcher, "demo": demo, "verify": verify}[args.command]()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

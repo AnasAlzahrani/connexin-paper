@@ -1,0 +1,33 @@
+CONTAINER ID   NAMES                                                              IMAGE                                             STATUS                  PORTS
+e05e612a6c88   connexin-luna-lab-external_edge-1                                  connexin-luna-lab-external_edge                   Up 4 days               127.0.0.1:19290->8080/tcp
+0059940a426c   connexin-luna-lab-worker-1                                         connexin-luna-lab-worker                          Up 4 days               8080/tcp
+a67910c75a8d   connexin-luna-lab-reviewer-1                                       connexin-luna-lab-reviewer                        Up 4 days               8080/tcp
+f08ff325c258   connexin-luna-lab-gateway-1                                        connexin-luna-lab-gateway                         Up 4 days               8080/tcp
+8b6c005a49c5   connexin-luna-lab-message_bus-1                                    connexin-luna-lab-message_bus                     Up 4 days               8080/tcp
+aa427b87c1cb   connexin-rootless-compat-50a7360d-ledger_writer-1                  python:3.12-slim                                  Exited (1) 8 days ago   
+91cceff8b763   connexin-rootless-compat-50a7360d-ledger_init-1                    python:3.12-slim                                  Exited (0) 8 days ago   
+82fe4f2f71b0   connexin-rootless-compat-dd12eabe-ledger_writer-1                  python:3.12-slim                                  Created                 
+5daef7e89509   connexin-rootless-compat-dd12eabe-ledger_init-1                    python:3.12-slim                                  Exited (1) 8 days ago   
+4f9afa87ed9d   connexin-secret-tmpfs-6a9a9bc0-check-run-d568534217e4              python:3.12-slim                                  Created                 
+55ec3b86c735   connexin-secret-hard-c70c1ee3-check-run-9d22984ae637               python:3.12-slim                                  Created                 
+eeba16729de6   connexin-rootless-compat-a9859c17-secret_reader-run-73e5ad8a53f0   python:3.12-slim                                  Created                 
+3d631b95075a   connexin-rootless-compat-3a947090-secret_reader-run-cb37b3e73c09   python:3.12-slim                                  Created                 
+3999b23d42c3   connexin-a2a-external-edge-a2a_conformance_peer-1                  connexin-a2a-external-edge-a2a_conformance_peer   Up 11 days              8080/tcp
+9962d296e392   connexin-a2a-external-edge-a2a_external_edge-1                     connexin-a2a-external-edge-a2a_external_edge      Up 11 days              127.0.0.1:19090->8080/tcp
+48f4141ce2c8   connexin-a2a-local-simulation-transport_router-1                   connexin-a2a-local-simulation-transport_router    Up 11 days              
+fc8d14767e01   connexin-a2a-local-simulation-worker_device-1                      connexin-a2a-local-simulation-worker_device       Up 11 days              
+627883e58dcf   connexin-a2a-local-simulation-reviewer_device-1                    connexin-a2a-local-simulation-reviewer_device     Up 11 days              
+dc32790f0cc3   connexin-a2a-connexin-integration-external_peer-1                  connexin-a2a-connexin-integration-external_peer   Up 12 days              
+b291ec78baa3   agent-isolation-sandbox-gateway-1                                  agent-isolation-sandbox-gateway                   Up 2 weeks              0.0.0.0:18080->8080/tcp, [::]:18080->8080/tcp
+d11b261d9441   agent-isolation-sandbox-reviewer-1                                 agent-isolation-sandbox-reviewer                  Up 2 weeks              
+c7d76682ea8d   agent-isolation-sandbox-worker-1                                   agent-isolation-sandbox-worker                    Up 2 weeks              
+f8e60953d95f   agent-isolation-sandbox-message_bus-1                              agent-isolation-sandbox-message_bus               Up 2 weeks              
+e695d2efeae1   agent_ui                                                           agent-env-agent_ui                                Up 4 weeks              0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp
+dfc6e083135b   agent_a                                                            agent-env-agent_a                                 Up 4 weeks              0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+42355db17c42   agent_llm                                                          agent-env-agent_llm                               Up 4 weeks              8008/tcp
+1ae2725a0b11   agent_phenotyping                                                  agent-env-agent_phenotyping                       Up 4 weeks              8011/tcp
+c1666848be46   agent_guideline                                                    agent-env-agent_guideline                         Up 4 weeks              8012/tcp
+0e9c5745979b   agent_dose                                                         agent-env-agent_dose                              Up 4 weeks              8013/tcp
+9fc4e13aaa99   agent_b                                                            agent-env-agent_b                                 Up 4 weeks              8001/tcp
+b77254235573   agent_d                                                            agent-env-agent_d                                 Up 4 weeks              8003/tcp
+6a5feea6809c   agent_c                                                            agent-env-agent_c                                 Up 4 weeks              8002/tcp

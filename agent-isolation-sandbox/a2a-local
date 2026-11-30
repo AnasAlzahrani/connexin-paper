@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from uuid import uuid4
+
+
+ROOT = Path(__file__).resolve().parent
+COMPOSE_FILE = ROOT / "docker-compose.a2a-local-simulation.yml"
+ENV_FILE = ROOT / ".env.a2a.local"
+PROJECT_NAME = "connexin-a2a-local-simulation"
+
+SERVICES = ("worker_device", "reviewer_device", "transport_router")
+AGENTS = {
+    "worker_device": {
+        "agent_name": "connexin-worker-local",
+        "role_label": "minimal A2A-compatible test endpoint",
+        "network": "worker_local_net",
+        "ip": "10.241.1.10",
+        "port": 19081,
+        "router_ip": "10.241.1.254",
+        "router_dest": "worker",
+    },
+    "reviewer_device": {
+        "agent_name": "connexin-reviewer-local",
+        "role_label": "minimal A2A-compatible test endpoint",
+        "network": "reviewer_local_net",
+        "ip": "10.241.2.10",
+        "port": 19082,
+        "router_ip": "10.241.2.254",
+        "router_dest": "reviewer",
+    },
+}
+ROUTER = {
+    "service": "transport_router",
+    "port": 18080,
+    "networks": {
+        "worker_local_net": "10.241.1.254",
+        "reviewer_local_net": "10.241.2.254",
+    },
+}
+MAX_MESSAGE_LENGTH = 500
+
+
+class CliError(Exception):
+    pass
+
+
+def compose_base() -> list[str]:
+    return [
+        "docker",
+        "compose",
+        "--env-file",
+        str(ENV_FILE),
+        "-f",
+        str(COMPOSE_FILE),
+    ]
+
+
+def run_command(args: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        cwd=ROOT,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def ensure_project_files() -> None:
+    if not COMPOSE_FILE.exists():
+        raise CliError(f"missing Compose file: {COMPOSE_FILE.name}")
+    if not ENV_FILE.exists():
+        raise CliError("missing .env.a2a.local; create it before running the local simulation")
+    mode = ENV_FILE.stat().st_mode & 0o777
+    if mode != 0o600:
+        raise CliError(".env.a2a.local must have mode 600")
+
+
+def compose(args: list[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    ensure_project_files()
+    return run_command(compose_base() + args, input_text=input_text)
+
+
+def container_id(service: str) -> str | None:
+    result = compose(["ps", "-q", service])
+    if result.returncode != 0:
+        raise CliError(result.stderr.strip() or f"docker compose ps failed for {service}")
+    return result.stdout.strip() or None
+
+
+def inspect_container(container: str) -> dict:
+    result = run_command(["docker", "inspect", container])
+    if result.returncode != 0:
+        raise CliError(result.stderr.strip() or f"docker inspect failed for {container[:12]}")
+    return json.loads(result.stdout)[0]
+
+
+def short_network_name(name: str) -> str:
+    if name.startswith(PROJECT_NAME + "_"):
+        return name[len(PROJECT_NAME) + 1 :]
+    return name
+
+
+def service_inspection(service: str) -> dict | None:
+    cid = container_id(service)
+    if not cid:
+        return None
+    data = inspect_container(cid)
+    networks = {
+        short_network_name(name): details.get("IPAddress", "")
+        for name, details in data.get("NetworkSettings", {}).get("Networks", {}).items()
+    }
+    ports = data.get("NetworkSettings", {}).get("Ports") or {}
+    published = {
+        port: bindings
+        for port, bindings in ports.items()
+        if bindings
+    }
+    return {
+        "service": service,
+        "container_id": cid[:12],
+        "running": bool(data.get("State", {}).get("Running")),
+        "networks": networks,
+        "published_ports": published,
+    }
+
+
+def collect_topology() -> tuple[dict[str, dict], list[str]]:
+    inspections: dict[str, dict] = {}
+    failures: list[str] = []
+    for service in SERVICES:
+        item = service_inspection(service)
+        if item is None:
+            failures.append(f"{service} is not running")
+            continue
+        inspections[service] = item
+        if not item["running"]:
+            failures.append(f"{service} container exists but is not running")
+        if item["published_ports"]:
+            failures.append(f"{service} has host-published ports")
+
+    for service, expected in AGENTS.items():
+        item = inspections.get(service)
+        if not item:
+            continue
+        networks = item["networks"]
+        if set(networks) != {expected["network"]}:
+            failures.append(f"{service} network mismatch: {sorted(networks)}")
+        if networks.get(expected["network"]) != expected["ip"]:
+            failures.append(f"{service} IP mismatch: {networks.get(expected['network'])}")
+
+    router = inspections.get("transport_router")
+    if router:
+        if set(router["networks"]) != set(ROUTER["networks"]):
+            failures.append(f"transport_router network mismatch: {sorted(router['networks'])}")
+        for network, expected_ip in ROUTER["networks"].items():
+            if router["networks"].get(network) != expected_ip:
+                failures.append(f"transport_router IP mismatch on {network}: {router['networks'].get(network)}")
+
+    worker = inspections.get("worker_device")
+    reviewer = inspections.get("reviewer_device")
+    if worker and reviewer and set(worker["networks"]).intersection(reviewer["networks"]):
+        failures.append("worker_device and reviewer_device share a Docker network")
+
+    return inspections, failures
+
+
+def require_running() -> tuple[dict[str, dict], list[str]]:
+    inspections, failures = collect_topology()
+    missing = [service for service in SERVICES if service not in inspections or not inspections[service]["running"]]
+    if missing:
+        raise CliError("local simulation is not running; run ./a2a-local start first")
+    return inspections, failures
+
+
+def print_topology(inspections: dict[str, dict], failures: list[str]) -> int:
+    for service in SERVICES:
+        item = inspections.get(service)
+        if not item:
+            print(f"FAIL: {service} is not running")
+            continue
+        print(f"service: {service}")
+        print(f"  container: {item['container_id']}")
+        print(f"  running: {'yes' if item['running'] else 'no'}")
+        if service in AGENTS:
+            print(f"  role: {AGENTS[service]['role_label']}")
+            print(f"  internal A2A listening port: {AGENTS[service]['port']}")
+        else:
+            print("  role: stateless transport, not an agent")
+            print(f"  internal transport port: {ROUTER['port']}")
+        for network, ip in sorted(item["networks"].items()):
+            print(f"  network: {network}")
+            print(f"  ip: {ip}")
+        print(f"  host-published ports: {'yes' if item['published_ports'] else 'no'}")
+
+    worker = inspections.get("worker_device")
+    reviewer = inspections.get("reviewer_device")
+    if worker and reviewer:
+        shared = sorted(set(worker["networks"]).intersection(reviewer["networks"]))
+        print(f"worker_device and reviewer_device share a network: {'yes ' + str(shared) if shared else 'no'}")
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}")
+        return 1
+    print("PASS: live topology matches expected local simulation isolation")
+    return 0
+
+
+def exec_python(service: str, script: str, payload: dict | None = None) -> dict:
+    input_text = json.dumps(payload) if payload is not None else None
+    result = compose(["exec", "-T", service, "python3", "-c", script], input_text=input_text)
+    if result.returncode != 0:
+        raise CliError(result.stderr.strip() or result.stdout.strip() or f"{service} command failed")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise CliError(f"{service} returned non-JSON output") from exc
+
+
+def direct_path_blocked(source_service: str, dest_service: str) -> bool:
+    dest = AGENTS[dest_service]
+    script = """
+import json
+from urllib import request
+url = input().strip()
+try:
+    with request.urlopen(url, timeout=2) as response:
+        print(json.dumps({"reachable": True, "status": response.status}))
+except Exception as exc:
+    print(json.dumps({"reachable": False, "error_type": type(exc).__name__}))
+"""
+    result = compose(
+        ["exec", "-T", source_service, "python3", "-c", script],
+        input_text=f"http://{dest['ip']}:{dest['port']}/health",
+    )
+    if result.returncode != 0:
+        return True
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return True
+    return not bool(data.get("reachable"))
+
+
+def router_url(source_service: str, dest_service: str, suffix: str) -> str:
+    source = AGENTS[source_service]
+    dest = AGENTS[dest_service]
+    return (
+        f"http://{source['router_ip']}:{ROUTER['port']}"
+        f"/route/{dest['router_dest']}{suffix}?sender={source['agent_name']}"
+    )
+
+
+def fetch_agent_card(source_service: str, dest_service: str) -> dict:
+    script = """
+import json
+import sys
+import time
+from urllib import request
+data = json.loads(sys.stdin.read())
+started = time.perf_counter()
+with request.urlopen(data["url"], timeout=5) as response:
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+    print(json.dumps({
+        "http_status": response.status,
+        "latency_ms": elapsed_ms,
+        "body": json.loads(response.read().decode("utf-8")),
+    }))
+"""
+    return exec_python(source_service, script, {"url": router_url(source_service, dest_service, "/.well-known/agent-card.json")})
+
+
+def fetch_local_agent_card(service: str) -> dict:
+    expected = AGENTS[service]
+    script = """
+import json
+import sys
+import time
+from urllib import request
+data = json.loads(sys.stdin.read())
+url = f"http://127.0.0.1:{data['port']}/.well-known/agent-card.json"
+started = time.perf_counter()
+with request.urlopen(url, timeout=5) as response:
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+    print(json.dumps({
+        "http_status": response.status,
+        "latency_ms": elapsed_ms,
+        "body": json.loads(response.read().decode("utf-8")),
+    }))
+"""
+    result = exec_python(service, script, {"port": expected["port"]})
+    body = result.get("body")
+    if not isinstance(body, dict):
+        raise CliError(f"{service} returned invalid Agent Card JSON")
+    if result.get("http_status") != 200:
+        raise CliError(f"{service} Agent Card returned HTTP {result.get('http_status')}")
+    if body.get("name") != expected["agent_name"]:
+        raise CliError(f"{service} Agent Card belongs to unexpected endpoint: {body.get('name')}")
+    return result
+
+
+def skill_names(card: dict) -> list[str]:
+    values = []
+    for skill in card.get("skills") or []:
+        if isinstance(skill, dict):
+            values.append(str(skill.get("id") or skill.get("name") or "unknown"))
+    return values
+
+
+def display_local_card(service: str, inspection: dict, card_result: dict) -> None:
+    expected = AGENTS[service]
+    body = card_result["body"]
+    print(f"=== {service} Agent Card ===")
+    print(f"service: {service}")
+    print(f"container_ip: {inspection['networks'].get(expected['network'])}")
+    print(f"docker_network: {expected['network']}")
+    print(f"internal_a2a_port: {expected['port']}")
+    print(f"http_status: {card_result['http_status']}")
+    print(f"discovery_latency_ms: {card_result['latency_ms']}")
+    print(f"agent_name: {body.get('name')}")
+    print(f"version: {body.get('version')}")
+    print(f"protocolVersion: {body.get('protocolVersion')}")
+    print(f"skills: {', '.join(skill_names(body)) if skill_names(body) else 'not declared'}")
+    security = body.get("securitySchemes") or body.get("security") or {}
+    print(f"security_scheme: {json.dumps(security, sort_keys=True)}")
+    print("sanitized_agent_card_json:")
+    print(json.dumps(body, indent=2, sort_keys=True))
+
+
+def send_routed_message(source_service: str, dest_service: str, text: str) -> dict:
+    trace_id = str(uuid4())
+    task_id = str(uuid4())
+    source = AGENTS[source_service]
+    dest = AGENTS[dest_service]
+    payload = {
+        "url": router_url(source_service, dest_service, "/a2a").split("?")[0],
+        "trace_id": trace_id,
+        "task_id": task_id,
+        "message": {
+            "method": "message/send",
+            "trace_id": trace_id,
+            "task_id": task_id,
+            "sender": source["agent_name"],
+            "receiver": dest["agent_name"],
+            "message_type": "connectivity_probe",
+            "payload": {"message": text},
+        },
+    }
+    script = """
+import json
+import os
+import sys
+import time
+from urllib import error, request
+data = json.loads(sys.stdin.read())
+token = os.environ.get("A2A_PEER_TOKEN", "")
+if not token:
+    print(json.dumps({"http_status": 401, "latency_ms": None, "body": {"status": "denied", "reason": "missing_peer_token"}}))
+    raise SystemExit(0)
+encoded = json.dumps(data["message"]).encode("utf-8")
+req = request.Request(
+    data["url"],
+    data=encoded,
+    headers={"Content-Type": "application/json", "Authori" + "zation": "Bearer " + token},
+    method="POST",
+)
+started = time.perf_counter()
+try:
+    with request.urlopen(req, timeout=10) as response:
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+        body = json.loads(response.read().decode("utf-8"))
+        print(json.dumps({"http_status": response.status, "latency_ms": elapsed_ms, "body": body}))
+except error.HTTPError as exc:
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
+    body = json.loads(exc.read().decode("utf-8"))
+    print(json.dumps({"http_status": exc.code, "latency_ms": elapsed_ms, "body": body}))
+"""
+    result = exec_python(source_service, script, payload)
+    result["expected_trace_id"] = trace_id
+    result["expected_task_id"] = task_id
+    return result
+
+
+def validate_message(text: str) -> str:
+    value = text.strip()
+    if not value:
+        raise CliError("message cannot be empty")
+    if len(value) > MAX_MESSAGE_LENGTH:
+        raise CliError(f"message is too long; maximum is {MAX_MESSAGE_LENGTH} characters")
+    if any(ord(char) < 32 for char in value):
+        raise CliError("message contains control characters")
+    return value
+
+
+def approval(prompt: str) -> bool:
+    answer = input(prompt).strip().lower()
+    return answer in {"y", "yes"}
+
+
+def select_direction() -> tuple[str, str] | None:
+    print("Select direction:")
+    print("1. worker_device -> reviewer_device")
+    print("2. reviewer_device -> worker_device")
+    print("3. cancel")
+    choice = input("> ").strip()
+    if choice == "1":
+        return "worker_device", "reviewer_device"
+    if choice == "2":
+        return "reviewer_device", "worker_device"
+    if choice == "3":
+        return None
+    raise CliError("invalid selection")
+
+
+def display_card(card_result: dict) -> None:
+    body = card_result.get("body", {})
+    security = body.get("securitySchemes") or body.get("security") or {}
+    skills = body.get("skills") or []
+    skill_names = []
+    for skill in skills:
+        if isinstance(skill, dict):
+            skill_names.append(skill.get("id") or skill.get("name") or "unknown")
+    print(f"HTTP status: {card_result.get('http_status')}")
+    print(f"measured discovery latency_ms: {card_result.get('latency_ms')}")
+    print(f"endpoint name: {body.get('name')}")
+    print(f"declared method or skill: {', '.join(skill_names) if skill_names else 'not declared'}")
+    print(f"declared security scheme: {json.dumps(security, sort_keys=True)}")
+
+
+def display_response(response: dict) -> bool:
+    body = response.get("body", {})
+    print(f"HTTP status: {response.get('http_status')}")
+    print(f"completion status: {body.get('status')}")
+    print(f"trace_id: {body.get('trace_id')}")
+    print(f"task_id: {body.get('task_id')}")
+    print(f"source: {body.get('sender')}")
+    print(f"destination: {body.get('receiver')}")
+    print(f"measured client request latency_ms: {response.get('latency_ms')}")
+    trace_ok = body.get("trace_id") == response.get("expected_trace_id")
+    task_ok = body.get("task_id") == response.get("expected_task_id")
+    print(f"trace_id exact match: {'PASS' if trace_ok else 'FAIL'}")
+    print(f"task_id exact match: {'PASS' if task_ok else 'FAIL'}")
+    return response.get("http_status") == 200 and trace_ok and task_ok
+
+
+def run_demo_once(source_service: str, dest_service: str) -> str:
+    source = AGENTS[source_service]
+    dest = AGENTS[dest_service]
+    print(f"Selected source: {source_service}")
+    print(f"  actual IP: {source['ip']}")
+    print(f"  port: {source['port']}")
+    print(f"  network: {source['network']}")
+    print(f"Selected destination: {dest_service}")
+    print(f"  actual IP: {dest['ip']}")
+    print(f"  port: {dest['port']}")
+    print(f"  network: {dest['network']}")
+
+    if not direct_path_blocked(source_service, dest_service):
+        print("SECURITY/ISOLATION FAIL: direct path unexpectedly succeeded")
+        return "fail"
+    print("Direct path: BLOCKED")
+
+    card_result = fetch_agent_card(source_service, dest_service)
+    display_card(card_result)
+
+    print("Local operator approval — not A2A authentication.")
+    if not approval("Send the routed test message? [y/N] "):
+        print("Cancelled before sending routed A2A request.")
+        return "cancelled"
+
+    text = validate_message(input("Enter a short non-sensitive test message: "))
+    print("A2A request sent through transport_router; waiting for response.")
+    response = send_routed_message(source_service, dest_service, text)
+    ok = display_response(response)
+    print(f"Routed path through transport_router: {'PASS' if ok else 'FAIL'}")
+    return "sent" if ok else "fail"
+
+
+def command_help() -> int:
+    print("Usage: ./a2a-local <command>")
+    print()
+    print("Commands:")
+    print("  help       Show this help")
+    print("  start      Start only docker-compose.a2a-local-simulation.yml")
+    print("  status     Show only the local simulation Compose project status")
+    print("  topology   Inspect live local simulation network topology")
+    print("  cards      Fetch live Agent Cards directly inside each endpoint container")
+    print("  demo       Run an honest interactive local simulation demo")
+    print("  validate   Run the local simulation validator")
+    print("  stop       Stop only docker-compose.a2a-local-simulation.yml")
+    print()
+    print("Scope: local two-device A2A simulation only. No Tailscale, no external devices, no baseline stack control.")
+    return 0
+
+
+def command_start() -> int:
+    result = compose(["up", "-d", "--build"])
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    if result.stderr.strip():
+        print(result.stderr.strip(), file=sys.stderr)
+    return result.returncode
+
+
+def command_status() -> int:
+    result = compose(["ps"])
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    if result.stderr.strip():
+        print(result.stderr.strip(), file=sys.stderr)
+    return result.returncode
+
+
+def command_topology() -> int:
+    inspections, failures = require_running()
+    return print_topology(inspections, failures)
+
+
+def command_cards() -> int:
+    inspections, failures = require_running()
+    if failures:
+        return print_topology(inspections, failures)
+
+    cards = {
+        "worker_device": fetch_local_agent_card("worker_device"),
+        "reviewer_device": fetch_local_agent_card("reviewer_device"),
+    }
+    display_local_card("worker_device", inspections["worker_device"], cards["worker_device"])
+    print()
+    display_local_card("reviewer_device", inspections["reviewer_device"], cards["reviewer_device"])
+    print()
+
+    worker_ip = inspections["worker_device"]["networks"].get(AGENTS["worker_device"]["network"])
+    reviewer_ip = inspections["reviewer_device"]["networks"].get(AGENTS["reviewer_device"]["network"])
+    worker_port = AGENTS["worker_device"]["port"]
+    reviewer_port = AGENTS["reviewer_device"]["port"]
+    worker_name = cards["worker_device"]["body"].get("name")
+    reviewer_name = cards["reviewer_device"]["body"].get("name")
+    different_endpoints = worker_ip != reviewer_ip and worker_port != reviewer_port and worker_name != reviewer_name
+    if not different_endpoints:
+        print("FAIL: Agent Cards were not obtained from two different endpoints and ports")
+        return 1
+    print("PASS: Agent Cards were obtained from two different endpoints and ports")
+    return 0
+
+
+def command_validate() -> int:
+    require_running()
+    result = run_command(["python3", "verifier/a2a_local_simulation_validation.py"])
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    if result.stderr.strip():
+        print(result.stderr.strip(), file=sys.stderr)
+    return result.returncode
+
+
+def command_stop() -> int:
+    result = compose(["down"])
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    if result.stderr.strip():
+        print(result.stderr.strip(), file=sys.stderr)
+    return result.returncode
+
+
+def command_demo() -> int:
+    inspections, failures = require_running()
+    print("Local two-device A2A simulation")
+    print("worker_device: minimal A2A-compatible test endpoint")
+    print("reviewer_device: minimal A2A-compatible test endpoint")
+    print("transport_router: stateless transport, not an agent")
+    print("Same VPS, separate Docker networks")
+    print("No Tailscale and no physical-device separation")
+    print()
+    if print_topology(inspections, failures) != 0:
+        return 1
+    while True:
+        direction = select_direction()
+        if direction is None:
+            print("Cancelled.")
+            return 0
+        outcome = run_demo_once(*direction)
+        if outcome == "fail":
+            return 1
+        if outcome == "cancelled":
+            return 0
+        if not approval("Test the reverse direction? [y/N] "):
+            return 0
+        direction = (direction[1], direction[0])
+        outcome = run_demo_once(*direction)
+        if outcome == "fail":
+            return 1
+        return 0
+
+
+def main() -> int:
+    command = sys.argv[1] if len(sys.argv) > 1 else "help"
+    commands = {
+        "help": command_help,
+        "start": command_start,
+        "status": command_status,
+        "topology": command_topology,
+        "cards": command_cards,
+        "demo": command_demo,
+        "validate": command_validate,
+        "stop": command_stop,
+    }
+    handler = commands.get(command)
+    if handler is None:
+        print(f"unknown command: {command}", file=sys.stderr)
+        command_help()
+        return 2
+    try:
+        return handler()
+    except CliError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print()
+        print("Cancelled.")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

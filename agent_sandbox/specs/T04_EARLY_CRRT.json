@@ -1,0 +1,24 @@
+{
+  "trial_id": "T04",
+  "acronym": "EARLY_CRRT",
+  "full_name": "Toy EARLY_CRRT Trial",
+  "exposure_column": "early_crrt",
+  "outcome_column": "mortality_28d",
+  "eligibility": [
+    "sofa >= 8"
+  ],
+  "confounders": [
+    "age",
+    "sex",
+    "sofa",
+    "admission_year"
+  ],
+  "primary_endpoint": "28-day mortality",
+  "ground_truth_effect": {
+    "direction": "null",
+    "approx_or": 1.05
+  },
+  "notes": "Simulated data missingness. Good test for feasibility scoring.",
+  "created_at": "2026-07-01T13:21:46.900899",
+  "version": "sandbox-v1"
+}

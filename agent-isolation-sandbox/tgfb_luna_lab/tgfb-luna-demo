@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+LAB_DIR="/home/omar/tgfb-luna-lab"
+CLIENT="${LAB_DIR}/tgfb_luna_demo.py"
+EDGE_URL="http://127.0.0.1:29290/a2a"
+OPENROUTER_SECRET="/home/omar/.config/tgfb-luna-lab/secrets/openrouter_api_key"
+BEARER_FILE="/home/omar/.config/tgfb-luna-lab/secrets/lab_bearer_token"
+HMAC_FILE="/home/omar/.config/tgfb-luna-lab/secrets/lab_hmac_secret"
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 1
+}
+
+test -x "$CLIENT" || fail "TGF-b Luna client is missing or not executable: $CLIENT"
+test -f "$OPENROUTER_SECRET" || fail "OpenRouter secret file is missing"
+test -f "$BEARER_FILE" || fail "lab Bearer token file is missing"
+test -f "$HMAC_FILE" || fail "lab HMAC secret file is missing"
+
+python3 - <<'PY' || fail "Connexin lab reverse tunnel is unavailable at 127.0.0.1:29290"
+import socket
+with socket.create_connection(("127.0.0.1", 29290), timeout=3.0):
+    pass
+PY
+
+exec python3 "$CLIENT" \
+  --edge-url "$EDGE_URL" \
+  --openrouter-secret-file "$OPENROUTER_SECRET" \
+  --bearer-file "$BEARER_FILE" \
+  --hmac-file "$HMAC_FILE"

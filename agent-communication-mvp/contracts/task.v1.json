@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-communication-mvp.local/contracts/task.v1.json",
+  "title": "Task v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id",
+    "state",
+    "question",
+    "pipeline",
+    "artifact",
+    "review",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^task_[0-9a-f]+$"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "submitted",
+        "coordinator_received",
+        "analytics_requested",
+        "analytics_completed",
+        "review_requested",
+        "review_completed",
+        "completed",
+        "failed"
+      ]
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "pipeline": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "coordinator_received",
+          "analytics_requested",
+          "analytics_completed",
+          "review_requested",
+          "review_completed",
+          "completed",
+          "failed"
+        ]
+      }
+    },
+    "artifact": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object"
+        }
+      ]
+    },
+    "review": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object"
+        }
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "trial_id": "T06",
+  "acronym": "MIXED",
+  "full_name": "Toy MIXED Trial",
+  "exposure_column": "steroid",
+  "outcome_column": "mortality_28d",
+  "eligibility": [
+    "age > 55",
+    "sofa >= 4"
+  ],
+  "confounders": [
+    "age",
+    "sex",
+    "sofa",
+    "admission_year"
+  ],
+  "primary_endpoint": "28-day mortality",
+  "ground_truth_effect": {
+    "direction": "mixed"
+  },
+  "notes": "Overlapping eligibility with STEROID for testing conflict detection.",
+  "created_at": "2026-07-01T13:21:46.900909",
+  "version": "sandbox-v1"
+}

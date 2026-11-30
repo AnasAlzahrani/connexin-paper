@@ -1,0 +1,7 @@
+{
+  "architecture": "x86_64",
+  "channel": "stable",
+  "created_by": "distribution/maintainer/build_signed_bundles.py",
+  "edition": "runtime",
+  "version": "0.3.1"
+}

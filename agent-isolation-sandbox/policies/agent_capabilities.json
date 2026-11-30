@@ -1,0 +1,52 @@
+{
+  "agents": [
+    {
+      "name": "gateway",
+      "role": "entrypoint",
+      "description": "Public entry service that accepts external requests and starts controlled message flows.",
+      "allowed_receivers": ["worker"],
+      "allowed_message_types": ["test_message", "task_request", "ticket_triage_request"],
+      "allowed_tools": [],
+      "data_labels": ["external_request"],
+      "trust_level": "boundary",
+      "network_scope": "gateway_net",
+      "notes": "Gateway remains the only public entrypoint and can start routed work through the worker role."
+    },
+    {
+      "name": "message_bus",
+      "role": "mediator",
+      "description": "Internal control service for publishing, retrieving, acknowledging, logging, and reporting messages.",
+      "allowed_receivers": ["gateway", "worker", "reviewer"],
+      "allowed_message_types": ["publish", "retrieve", "ack", "metrics", "ledger"],
+      "allowed_tools": [],
+      "data_labels": ["routing_metadata", "ledger_events"],
+      "trust_level": "internal_control",
+      "network_scope": ["gateway_net", "alpha_net", "beta_net"],
+      "notes": "Message Bus remains the policy-backed communication control point."
+    },
+    {
+      "name": "worker",
+      "role": "worker",
+      "description": "Internal role agent for simple routed work handoff validation.",
+      "allowed_receivers": ["reviewer"],
+      "allowed_message_types": ["task_handoff", "analysis_result", "ticket_triage_draft"],
+      "allowed_tools": [],
+      "data_labels": ["internal_task"],
+      "trust_level": "internal_agent",
+      "network_scope": "alpha_net",
+      "notes": "Role replacement for agent_alpha. It remains isolated on alpha_net."
+    },
+    {
+      "name": "reviewer",
+      "role": "reviewer",
+      "description": "Internal role agent for simple review response validation.",
+      "allowed_receivers": ["gateway"],
+      "allowed_message_types": ["review_result", "final_response", "ticket_triage_result"],
+      "allowed_tools": [],
+      "data_labels": ["internal_task"],
+      "trust_level": "internal_agent",
+      "network_scope": "beta_net",
+      "notes": "Role replacement for agent_beta. It remains isolated on beta_net."
+    }
+  ]
+}

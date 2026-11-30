@@ -1,0 +1,28 @@
+{
+  "benchmark_only": true,
+  "generated_at": "2026-07-15T04:11:20.824355+00:00",
+  "direct_route": "worker->reviewer",
+  "bus_route": "worker->message_bus->reviewer",
+  "samples": 10,
+  "direct_route_latency_ms": {
+    "count": 10,
+    "avg": 29.92,
+    "min": 17.07,
+    "max": 68.484,
+    "p50": 20.314999999999998,
+    "p95": 68.484
+  },
+  "bus_mediated_publish_latency_ms": {
+    "count": 10,
+    "avg": 50.118,
+    "min": 17.68,
+    "max": 71.794,
+    "p50": 68.8695,
+    "p95": 71.794
+  },
+  "notes": [
+    "Direct route is enabled only when docker-compose.direct-benchmark.yml is active.",
+    "Default verifier/run_all.py is not modified by this benchmark.",
+    "Message Bus remains the default architecture outside benchmark mode."
+  ]
+}

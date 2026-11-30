@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent
+COMPOSE_FILE = ROOT / "docker-compose.a2a-external-edge.yml"
+ENV_FILE = ROOT / ".env.a2a.external"
+CARD_URL = "https://connexin.tail0a1917.ts.net/.well-known/agent-card.json"
+LOCAL_CARD_URL = "http://127.0.0.1:19090/.well-known/agent-card.json"
+SERVE_TARGET = "http://127.0.0.1:19090"
+
+
+class CliError(Exception):
+    pass
+
+
+def run(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, shell=False, check=False)
+
+
+def compose(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return run(["docker", "compose", "--env-file", str(ENV_FILE), "-f", str(COMPOSE_FILE)] + args)
+
+
+def ensure_files() -> None:
+    if not COMPOSE_FILE.exists():
+        raise CliError("missing docker-compose.a2a-external-edge.yml")
+    if not ENV_FILE.exists():
+        raise CliError("missing .env.a2a.external")
+    if (ENV_FILE.stat().st_mode & 0o777) != 0o600:
+        raise CliError(".env.a2a.external must have mode 600")
+
+
+def print_result(result: subprocess.CompletedProcess[str]) -> int:
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    if result.stderr.strip():
+        print(result.stderr.strip(), file=sys.stderr)
+    return result.returncode
+
+
+def command_help() -> int:
+    print("Usage: ./connexin-external <command>")
+    print()
+    print("Commands:")
+    print("  help      Show this help")
+    print("  start     Start only the external A2A edge project and Tailscale Serve listener")
+    print("  status    Show external edge containers and sanitized Tailscale Serve status")
+    print("  card      Fetch the public Agent Card through the Tailscale HTTPS URL")
+    print("  validate  Run the external readiness validator")
+    print("  stop      Stop only the external edge and its own Tailscale Serve listener")
+    print()
+    print("This CLI does not stop Tailscale itself and does not control baseline Connexin services.")
+    return 0
+
+
+def command_start() -> int:
+    ensure_files()
+    result = compose(["up", "-d", "--build"])
+    if result.returncode != 0:
+        return print_result(result)
+    serve = run(["tailscale", "serve", "--bg", "--https=443", SERVE_TARGET])
+    if serve.returncode != 0:
+        return print_result(serve)
+    print("external edge started")
+    print("Tailscale Serve listener configured for the Connexin external A2A edge")
+    return 0
+
+
+def command_status() -> int:
+    ensure_files()
+    result = compose(["ps"])
+    rc = print_result(result)
+    serve = run(["tailscale", "serve", "status", "--json"])
+    if serve.returncode == 0:
+        try:
+            data = json.loads(serve.stdout or "{}")
+            print("tailscale_serve_configured: " + str(bool(data)).lower())
+        except json.JSONDecodeError:
+            print("tailscale_serve_configured: unknown")
+    else:
+        print("tailscale_serve_configured: status_unavailable")
+    return rc
+
+
+def command_card() -> int:
+    result = run(["python3", "-c", "import json,urllib.request; print(json.dumps(json.loads(urllib.request.urlopen('https://connexin.tail0a1917.ts.net/.well-known/agent-card.json', timeout=10).read().decode()), indent=2, sort_keys=True))"])
+    return print_result(result)
+
+
+def command_validate() -> int:
+    ensure_files()
+    return print_result(run(["python3", "verifier/a2a_external_readiness_validation.py"]))
+
+
+def command_stop() -> int:
+    ensure_files()
+    serve = run(["tailscale", "serve", "clear", "connexin"])
+    compose_down = compose(["down"])
+    rc = 0
+    if serve.returncode != 0:
+        print_result(serve)
+        rc = serve.returncode
+    if compose_down.returncode != 0:
+        print_result(compose_down)
+        rc = compose_down.returncode
+    if rc == 0:
+        print("external edge stopped")
+    return rc
+
+
+def main() -> int:
+    command = sys.argv[1] if len(sys.argv) > 1 else "help"
+    commands = {
+        "help": command_help,
+        "start": command_start,
+        "status": command_status,
+        "card": command_card,
+        "validate": command_validate,
+        "stop": command_stop,
+    }
+    handler = commands.get(command)
+    if handler is None:
+        print(f"unknown command: {command}", file=sys.stderr)
+        command_help()
+        return 2
+    try:
+        return handler()
+    except CliError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

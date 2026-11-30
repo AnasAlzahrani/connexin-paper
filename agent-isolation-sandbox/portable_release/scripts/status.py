@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+import subprocess
+from pathlib import Path
+
+from portable_common import compose_args, compose_environment
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def main() -> int:
+    return subprocess.run(
+        compose_args("ps"),
+        cwd=ROOT,
+        env=compose_environment(require_secrets=False),
+        shell=False,
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,61 @@
+{
+  "channel": "beta",
+  "created_at": "2026-07-26T06:48:59.718931+00:00",
+  "edition": "runtime",
+  "images": {
+    "external-edge": {
+      "digest": "sha256:c6e298d7fc6c436ac6c1f31d607e44bb0cee7b41267d056dab05314a977a58b1",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "ref": "registry.example.invalid/connexin/external-edge@sha256:c6e298d7fc6c436ac6c1f31d607e44bb0cee7b41267d056dab05314a977a58b1"
+    },
+    "gateway": {
+      "digest": "sha256:865481fa4e9ff8fca32def3567abc2ec8cb898a013ca5f95c6c1b25b69ffaca8",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "ref": "registry.example.invalid/connexin/gateway@sha256:865481fa4e9ff8fca32def3567abc2ec8cb898a013ca5f95c6c1b25b69ffaca8"
+    },
+    "message-bus": {
+      "digest": "sha256:7af2cd2074b8dc90ba64c41ab0fa9fc26e5fc9776b5ea15dec046e06105daf61",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "ref": "registry.example.invalid/connexin/message-bus@sha256:7af2cd2074b8dc90ba64c41ab0fa9fc26e5fc9776b5ea15dec046e06105daf61"
+    },
+    "reviewer": {
+      "digest": "sha256:452bd331ca21bad58ed76415978e1757c4ca0dd126eec8f8afa727a8a2a0e9a8",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "ref": "registry.example.invalid/connexin/reviewer@sha256:452bd331ca21bad58ed76415978e1757c4ca0dd126eec8f8afa727a8a2a0e9a8"
+    },
+    "worker": {
+      "digest": "sha256:face528da550b956a5c0723da947ba3d41de061319fd64e3a1d325844a2231b1",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "ref": "registry.example.invalid/connexin/worker@sha256:face528da550b956a5c0723da947ba3d41de061319fd64e3a1d325844a2231b1"
+    }
+  },
+  "integrity": {
+    "sha256": "sha256:8a240e5baf74150f8e4896268e605bd2027f1767285aad85a1c6ba55ed5c937c"
+  },
+  "name": "connexin",
+  "platforms": [
+    "linux/amd64",
+    "linux/arm64"
+  ],
+  "schema_version": "1.0",
+  "source": {
+    "dirty_allowed": true,
+    "repository": "private"
+  },
+  "version": "0.2.0-test"
+}

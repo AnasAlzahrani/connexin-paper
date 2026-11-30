@@ -1,0 +1,77 @@
+{
+  "artifacts": {
+    "external-edge": {
+      "architecture": "x86_64",
+      "archive": "external-edge-0.3.0-test-x86_64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:8c9cedde43d6a07c2edf4e16babf6cb8bbb5f2fe1304fd6b1500496dc0d8caf8",
+      "service": "external-edge",
+      "sha256": "f4c716b1141dcd916e341954381241faedfa052cd0dbc2db318661ff5e07aa46",
+      "size_bytes": 349,
+      "version": "0.3.0-test"
+    },
+    "gateway": {
+      "architecture": "x86_64",
+      "archive": "gateway-0.3.0-test-x86_64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:45fe8c527078cc23afae1c095a261487b12185e3b152ae4cecb7e745bfd7f435",
+      "service": "gateway",
+      "sha256": "28ef8fb81dcad4b49193043a91c0ebc1a8967b50278a27d81d70b485d81ad144",
+      "size_bytes": 342,
+      "version": "0.3.0-test"
+    },
+    "message-bus": {
+      "architecture": "x86_64",
+      "archive": "message-bus-0.3.0-test-x86_64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:e91415cdf234c1b3c7d4acac0619f4754af6ac43874def1d31f66ac1008f8109",
+      "service": "message-bus",
+      "sha256": "5c6046de65790ce645c724581922b8fa467635c8322cb7e34729aad7b0e9b48c",
+      "size_bytes": 346,
+      "version": "0.3.0-test"
+    },
+    "reviewer": {
+      "architecture": "x86_64",
+      "archive": "reviewer-0.3.0-test-x86_64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:56da2f82372b2ad644d0a7d4de1b04a5ac1f003d557097c1f4650be7d07390a1",
+      "service": "reviewer",
+      "sha256": "84d4ce457c91697c5acc03fed245001edcfde1565e64cb6373fb205b823c4b97",
+      "size_bytes": 345,
+      "version": "0.3.0-test"
+    },
+    "worker": {
+      "architecture": "x86_64",
+      "archive": "worker-0.3.0-test-x86_64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:ba825d0852cf3d1d459c1465d4ab801b0ec1db31599ae68224485e4b3133b6c4",
+      "service": "worker",
+      "sha256": "a7185d15ffdbe09df6caefc12d4a693b4c879f7d820985fd2984bd72a6bc830a",
+      "size_bytes": 345,
+      "version": "0.3.0-test"
+    }
+  },
+  "channel": "beta",
+  "created_at": "2026-07-26T08:28:07.445125+00:00",
+  "edition": "runtime",
+  "integrity": {
+    "sha256": "sha256:f99f30a26a16936532e559b5f2b07edb20dc3628d1739fe626e65efa519c970e"
+  },
+  "name": "connexin",
+  "platforms_declared": [
+    "x86_64"
+  ],
+  "platforms_live_tested": [],
+  "schema_version": "connexin.signed-bundle.v1",
+  "version": "0.3.0-test"
+}

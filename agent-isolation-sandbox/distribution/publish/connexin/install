@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+INDEX_URL="https://DOWNLOAD_HOST/connexin/release-index.json"
+PINNED_KEY_SHA256="01903e88ed0553050b7aabcc145aa0aa6177990275c106784a27b0d4bedff349"
+ALLOW_HTTP_TEST=${CONNEXIN_ONLINE_BOOTSTRAP_ALLOW_HTTP:-0}
+MAX_INDEX_BYTES=$((1024 * 1024))
+MAX_ARCHIVE_BYTES=$((1024 * 1024 * 1024))
+
+fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
+info() { printf 'INFO: %s\n' "$1"; }
+pass() { printf 'PASS: %s\n' "$1"; }
+
+case "$(uname -s)" in Linux) ;; *) fail "Linux is required";; esac
+case "$(uname -m)" in x86_64|amd64) ARCH="x86_64";; *) fail "unsupported architecture: $(uname -m)";; esac
+
+for cmd in curl python3 minisign zstd tar sha256sum docker; do
+  command -v "$cmd" >/dev/null 2>&1 || fail "missing required dependency: $cmd"
+done
+docker compose version >/dev/null 2>&1 || fail "missing required dependency: docker compose"
+
+if [[ "$ALLOW_HTTP_TEST" == "1" ]]; then
+  CURL_PROTO=(--proto '=http,https')
+else
+  [[ "$INDEX_URL" == https://* ]] || fail "production installer requires HTTPS release index"
+  CURL_PROTO=(--proto '=https' --tlsv1.2)
+fi
+
+WORKDIR="$(mktemp -d)"
+LOCKDIR="${XDG_CACHE_HOME:-$HOME/.cache}/connexin"
+mkdir -p "$LOCKDIR"
+LOCK="$LOCKDIR/online-bootstrap.lock"
+cleanup() { rm -rf "$WORKDIR"; }
+trap cleanup EXIT
+
+if ! mkdir "$LOCK" 2>/dev/null; then
+  fail "another Connexin bootstrap appears to be running"
+fi
+trap 'rm -rf "$LOCK"; cleanup' EXIT
+
+download() {
+  local url="$1" out="$2" max="$3"
+  if [[ "$ALLOW_HTTP_TEST" != "1" && "$url" != https://* ]]; then
+    fail "refusing non-HTTPS URL"
+  fi
+  curl --fail --show-error --location "${CURL_PROTO[@]}" --max-filesize "$max" --output "$out" "$url"
+  [[ -f "$out" && ! -L "$out" ]] || fail "download output is unsafe"
+  local size
+  size="$(wc -c < "$out")"
+  [[ "$size" -le "$max" ]] || fail "download exceeds configured size bound"
+}
+
+download "$INDEX_URL" "$WORKDIR/release-index.json" "$MAX_INDEX_BYTES"
+download "$INDEX_URL.minisig" "$WORKDIR/release-index.json.minisig" "$MAX_INDEX_BYTES"
+
+python3 - "$WORKDIR/release-index.json" "$ARCH" "$PINNED_KEY_SHA256" "$ALLOW_HTTP_TEST" > "$WORKDIR/selected.json" <<'PY'
+import json, sys
+from urllib.parse import urlparse
+path, arch, fingerprint, allow_http = sys.argv[1:5]
+data = json.load(open(path, encoding="utf-8"))
+if data.get("schema") != "connexin.online-release-index.v1":
+    raise SystemExit("bad schema")
+if data.get("public_key_sha256") != fingerprint:
+    raise SystemExit("public key fingerprint mismatch")
+releases = data.get("releases")
+if not isinstance(releases, list):
+    raise SystemExit("missing releases")
+selected = None
+for item in releases:
+    if item.get("channel") == "stable" and item.get("edition") == "runtime" and item.get("architecture") == arch:
+        if selected is None or item.get("version", "") > selected.get("version", ""):
+            selected = item
+if not selected:
+    raise SystemExit("no matching stable runtime release")
+for key in ("delivery_url", "signature_url", "checksum_url", "public_key_url"):
+    parsed = urlparse(str(selected.get(key, "")))
+    if allow_http == "1":
+        if parsed.scheme not in ('http', 'https'):
+            raise SystemExit("unsafe URL scheme")
+    elif parsed.scheme != "https":
+        raise SystemExit("unsafe URL scheme")
+    if parsed.username or parsed.password:
+        raise SystemExit("URL user-info is forbidden")
+print(json.dumps(selected, sort_keys=True))
+PY
+
+python3 - "$WORKDIR/selected.json" <<'PY' > "$WORKDIR/urls.env"
+import json, shlex, sys
+item = json.load(open(sys.argv[1], encoding="utf-8"))
+for key in ("delivery_url", "signature_url", "checksum_url", "public_key_url", "filename", "signature_filename", "checksum_filename", "version"):
+    print(f"BOOT_{key.upper()}={shlex.quote(str(item[key]))}")
+print(f"BOOT_SIZE_BYTES={int(item['size_bytes'])}")
+print(f"BOOT_SHA256={shlex.quote(str(item['sha256']))}")
+PY
+. "$WORKDIR/urls.env"
+
+download "$BOOT_PUBLIC_KEY_URL" "$WORKDIR/connexin-release.pub" "$MAX_INDEX_BYTES"
+ACTUAL_KEY_SHA="$(python3 - "$WORKDIR/connexin-release.pub" <<'PY'
+import hashlib, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+lines = [line.strip() for line in text.splitlines() if line.strip()]
+comments = [line for line in lines if line.startswith("untrusted comment:")]
+keys = [line for line in lines if not line.startswith("untrusted comment:")]
+if len(keys) != 1 or not keys[0].startswith("R"):
+    raise SystemExit("bad key")
+canonical = "\n".join(comments[:1] + [keys[0]]) + "\n"
+print(hashlib.sha256(canonical.encode()).hexdigest())
+PY
+)"
+[[ "$ACTUAL_KEY_SHA" == "$PINNED_KEY_SHA256" ]] || fail "downloaded public-key fingerprint mismatch"
+PUBKEY_VALUE="$(python3 - "$WORKDIR/connexin-release.pub" <<'PY'
+import sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if line and not line.startswith("untrusted comment:"):
+        print(line)
+        break
+PY
+)"
+minisign -Vm "$WORKDIR/release-index.json" -x "$WORKDIR/release-index.json.minisig" -P "$PUBKEY_VALUE" >/dev/null || fail "release index signature verification failed"
+pass "release index signature verified"
+
+download "$BOOT_DELIVERY_URL" "$WORKDIR/$BOOT_FILENAME" "$MAX_ARCHIVE_BYTES"
+download "$BOOT_CHECKSUM_URL" "$WORKDIR/$BOOT_CHECKSUM_FILENAME" "$MAX_INDEX_BYTES"
+download "$BOOT_SIGNATURE_URL" "$WORKDIR/$BOOT_SIGNATURE_FILENAME" "$MAX_INDEX_BYTES"
+[[ "$(sha256sum "$WORKDIR/$BOOT_FILENAME" | awk '{print $1}')" == "$BOOT_SHA256" ]] || fail "delivery archive SHA-256 mismatch"
+( cd "$WORKDIR" && sha256sum -c "$BOOT_CHECKSUM_FILENAME" --strict --ignore-missing >/dev/null ) || fail "delivery checksum file verification failed"
+[[ "$(wc -c < "$WORKDIR/$BOOT_FILENAME")" -eq "$BOOT_SIZE_BYTES" ]] || fail "delivery archive size mismatch"
+minisign -Vm "$WORKDIR/$BOOT_FILENAME" -x "$WORKDIR/$BOOT_SIGNATURE_FILENAME" -P "$PUBKEY_VALUE" >/dev/null || fail "delivery archive signature verification failed"
+pass "delivery archive verified"
+
+python3 - "$WORKDIR/$BOOT_FILENAME" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:*") as tar:
+    members = tar.getmembers()
+    if len(members) > 64:
+        raise SystemExit("too many archive members")
+    total = 0
+    for member in members:
+        parts = member.name.split("/")
+        if member.name.startswith("/") or ".." in parts or member.issym() or member.islnk():
+            raise SystemExit("unsafe archive entry")
+        total += max(member.size, 0)
+        if total > 2 * 1024 * 1024 * 1024:
+            raise SystemExit("archive extraction too large")
+PY
+mkdir "$WORKDIR/extracted"
+tar --no-same-owner --no-same-permissions -xzf "$WORKDIR/$BOOT_FILENAME" -C "$WORKDIR/extracted"
+KIT_DIR="$(find "$WORKDIR/extracted" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+[[ -n "$KIT_DIR" && -x "$KIT_DIR/install-connexin" ]] || fail "extracted installer missing"
+
+( cd "$KIT_DIR" && ./install-connexin --expected-key-sha256 "$PINNED_KEY_SHA256" --install-release --start )
+command -v connexin >/dev/null 2>&1 || export PATH="${XDG_BIN_HOME:-$HOME/.local/bin}:$PATH"
+connexin verify
+pass "Connexin online bootstrap completed"
+connexin version
+printf '\nBasic commands:\n  connexin status\n  connexin verify\n  connexin stop\n'

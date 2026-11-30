@@ -1,0 +1,30 @@
+name: connexin-a2a-connexin-integration
+services:
+  external_peer:
+    build: ./a2a_connexin_peer
+    hostname: connexin-external-a2a-peer
+    environment:
+      CONNEXIN_A2A_BASE_URL: http://host.docker.internal:18080
+      CONNEXIN_GATEWAY_TOKEN: ${CONNEXIN_GATEWAY_TOKEN:?set CONNEXIN_GATEWAY_TOKEN}
+    extra_hosts:
+    - host.docker.internal:host-gateway
+    tmpfs:
+    - /tmp
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    command:
+    - python3
+    - -c
+    - import time; time.sleep(2147483647)
+    networks:
+    - connexin_a2a_peer_net
+    image: sha256:fed6ef6aaadd73d4dd1c80ba6cd2d37962f46156a922420be0421d895a95547f
+networks:
+  connexin_a2a_peer_net:
+    driver: bridge

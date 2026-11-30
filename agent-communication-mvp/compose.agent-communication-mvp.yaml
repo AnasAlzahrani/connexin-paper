@@ -1,0 +1,33 @@
+name: agent-communication-mvp
+
+services:
+  agent-communication-mvp-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: agent-communication-mvp-app:local
+    working_dir: /app
+    user: "10001:10001"
+    command: ["python", "-m", "uvicorn", "platform.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:18081:8000"
+    environment:
+      AGENT_COMMUNICATION_DB: /tmp/agent-communication-mvp.sqlite3
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.50
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s

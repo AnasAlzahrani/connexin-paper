@@ -1,0 +1,69 @@
+{
+  "sandbox_version": "1.0",
+  "created": "2026-07-01T13:21:46.901965",
+  "description": "Small synthetic sandbox for multi-agent latency network experiments. Mimics TTE benchmark structure.",
+  "n_trials": 6,
+  "trials": [
+    {
+      "trial_id": "T01",
+      "acronym": "STEROID",
+      "emulation_status": "READY",
+      "ground_truth": {
+        "direction": "harm",
+        "approx_or": 1.8
+      }
+    },
+    {
+      "trial_id": "T02",
+      "acronym": "LOWTV",
+      "emulation_status": "READY",
+      "ground_truth": {
+        "direction": "protect",
+        "approx_or": 0.45
+      }
+    },
+    {
+      "trial_id": "T03",
+      "acronym": "PRONE",
+      "emulation_status": "READY",
+      "ground_truth": {
+        "direction": "protect",
+        "approx_or": 0.28
+      }
+    },
+    {
+      "trial_id": "T04",
+      "acronym": "EARLY_CRRT",
+      "emulation_status": "READY",
+      "ground_truth": {
+        "direction": "null",
+        "approx_or": 1.05
+      }
+    },
+    {
+      "trial_id": "T05",
+      "acronym": "HIGH_VASO",
+      "emulation_status": "READY",
+      "ground_truth": {
+        "direction": "harm",
+        "approx_or": 2.9
+      }
+    },
+    {
+      "trial_id": "T06",
+      "acronym": "MIXED",
+      "emulation_status": "READY",
+      "ground_truth": {
+        "direction": "mixed"
+      }
+    }
+  ],
+  "pipeline_stages": [
+    "1_protocol",
+    "2_feasibility",
+    "3_cohort",
+    "4_iptw",
+    "5_estimate",
+    "6_report"
+  ]
+}

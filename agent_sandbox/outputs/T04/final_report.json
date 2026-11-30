@@ -1,0 +1,16 @@
+{
+  "stage": "6_report",
+  "trial_id": "T04",
+  "acronym": "EARLY_CRRT",
+  "feasibility_score": null,
+  "passes": null,
+  "crude_or": null,
+  "adjusted_or": null,
+  "agreement": "directional_only",
+  "timestamp": 1782912170.2109156,
+  "stage_time": 0.0801079273223877,
+  "ground_truth": {
+    "direction": "null",
+    "approx_or": 1.05
+  }
+}

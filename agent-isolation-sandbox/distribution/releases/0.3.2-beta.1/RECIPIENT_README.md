@@ -1,0 +1,10 @@
+# Connexin Offline Release 0.3.2-beta.1
+
+Install with:
+
+```bash
+connexin inspect-bundle --bundle connexin-offline-0.3.2-beta.1-beta-runtime-x86_64.tar.zst
+connexin install --bundle connexin-offline-0.3.2-beta.1-beta-runtime-x86_64.tar.zst
+```
+
+The deployment remains stopped unless `--start` is supplied.

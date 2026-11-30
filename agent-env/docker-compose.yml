@@ -1,0 +1,140 @@
+services:
+  agent_a:
+    build: ./agent_a
+    container_name: agent_a
+    env_file:
+    - .env
+    ports:
+    - 8000:8000
+    networks:
+    - agent_network
+    depends_on:
+    - agent_b
+    - agent_c
+    - agent_d
+    - agent_llm
+    - agent_phenotyping
+    - agent_guideline
+    - agent_dose
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:b6d7ce328b7fa590960692979f611478eff09f9a41a81d6bc4c3dedd058e9110
+  agent_b:
+    build: ./agent_b
+    container_name: agent_b
+    expose:
+    - '8001'
+    networks:
+    - agent_network
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:589b90daa3ad2a50b184ce50c0c48809be0af3997cdda3f69de9281679071bb2
+  agent_c:
+    build: ./agent_c
+    container_name: agent_c
+    expose:
+    - '8002'
+    networks:
+    - agent_network
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:8e2b53d27eeb7d0fa466eed635c1d49d4c7972680243dfd8d452eed4b9e82a3c
+  agent_d:
+    build: ./agent_d
+    container_name: agent_d
+    expose:
+    - '8003'
+    networks:
+    - agent_network
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:f37f9b7297bf06cab798158ae7ca72cad306a4bc8441f97a7ca362da17d865ab
+  agent_llm:
+    build: ./agent_llm
+    container_name: agent_llm
+    env_file:
+    - .env
+    expose:
+    - '8008'
+    networks:
+    - agent_network
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:1dd684ab4996c70ce38b886e85a596aa071327a8369528c2a8af83e015ec11f2
+  agent_phenotyping:
+    build: ./agent_phenotyping
+    container_name: agent_phenotyping
+    expose:
+    - '8011'
+    networks:
+    - agent_network
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:fbbbd01ca1b5e4444d003018215cab5ec3450d50f8a373b61935703f33a8fc69
+  agent_guideline:
+    build: ./agent_guideline
+    container_name: agent_guideline
+    expose:
+    - '8012'
+    networks:
+    - agent_network
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:13676de56767feea41eec2f59b3ee6607dae67b248e1a81c5c6b4ed45dc17135
+  agent_dose:
+    build: ./agent_dose
+    container_name: agent_dose
+    expose:
+    - '8013'
+    networks:
+    - agent_network
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:1d175d26ebe5c6f928688bf22cffd976416bea9f8c2c914c1d892fb9ea4efd45
+  agent_ui:
+    build: ./agent_ui
+    container_name: agent_ui
+    env_file:
+    - .env
+    environment:
+    - AGENT_API_URL=http://agent_a:8000
+    ports:
+    - 8080:8080
+    networks:
+    - agent_network
+    depends_on:
+    - agent_a
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    restart: unless-stopped
+    image: sha256:de433a75121811940e69f69bbf1a152fd45d56c5d6019175a73b254edc967fb3
+networks:
+  agent_network:
+    driver: bridge
+    internal: false

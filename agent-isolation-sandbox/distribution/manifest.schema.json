@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Connexin Release Manifest",
+  "type": "object",
+  "required": ["schema_version", "name", "version", "channel", "edition", "images", "integrity"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "name": { "const": "connexin" },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+[.][0-9]+[.][0-9]+(?:[-][A-Za-z0-9_.-]+)?$"
+    },
+    "channel": { "enum": ["stable", "beta"] },
+    "edition": { "enum": ["runtime", "admin"] },
+    "images": {
+      "type": "object",
+      "required": ["external-edge", "gateway", "message-bus", "worker", "reviewer"],
+      "additionalProperties": false
+    },
+    "integrity": {
+      "type": "object",
+      "required": ["sha256"],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

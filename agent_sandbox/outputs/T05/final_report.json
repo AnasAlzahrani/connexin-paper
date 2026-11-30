@@ -1,0 +1,16 @@
+{
+  "stage": "6_report",
+  "trial_id": "T05",
+  "acronym": "HIGH_VASO",
+  "feasibility_score": null,
+  "passes": null,
+  "crude_or": null,
+  "adjusted_or": null,
+  "agreement": "directional_only",
+  "timestamp": 1782912170.2133088,
+  "stage_time": 0.08010315895080566,
+  "ground_truth": {
+    "direction": "harm",
+    "approx_or": 2.9
+  }
+}

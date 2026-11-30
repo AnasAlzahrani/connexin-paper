@@ -1,0 +1,83 @@
+{
+  "artifacts": {
+    "external-edge": {
+      "architecture": "linux-amd64",
+      "archive": "external-edge-0.3.1-offline-test-linux-amd64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:690c12e3bedb5076c1a77fe978fd855638c21855050eba61daf00ca983774536",
+      "image_tag": "connexin/external-edge:0.3.1-offline-test-beta-runtime",
+      "service": "external-edge",
+      "sha256": "c1386e2ad44c04924357e2f4b7e35a31bd3e6b61bb26e457de969c72504c8488",
+      "size_bytes": 354,
+      "version": "0.3.1-offline-test"
+    },
+    "gateway": {
+      "architecture": "linux-amd64",
+      "archive": "gateway-0.3.1-offline-test-linux-amd64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:b3db1bd1f807fc9903d0674373d415a5d9ab287e44833732e0e498ca4afe1beb",
+      "image_tag": "connexin/gateway:0.3.1-offline-test-beta-runtime",
+      "service": "gateway",
+      "sha256": "85377ef17109d642874b11b6511e891bda5360694c9f0c4d9158f4e20d0b1f24",
+      "size_bytes": 351,
+      "version": "0.3.1-offline-test"
+    },
+    "message-bus": {
+      "architecture": "linux-amd64",
+      "archive": "message-bus-0.3.1-offline-test-linux-amd64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:c0bfc2901f6690627fb683a656ed1768b4acb3c157e6b7e52474bc84aa7b3320",
+      "image_tag": "connexin/message-bus:0.3.1-offline-test-beta-runtime",
+      "service": "message-bus",
+      "sha256": "492541ebc720e567ed071d7decd494ad9b4b6e8b9d185ba2440207b1dfa4d406",
+      "size_bytes": 354,
+      "version": "0.3.1-offline-test"
+    },
+    "reviewer": {
+      "architecture": "linux-amd64",
+      "archive": "reviewer-0.3.1-offline-test-linux-amd64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:1b288fbca95a2fdff0cc74db9c3639ba78edc0b128ee719c44950bd49820300b",
+      "image_tag": "connexin/reviewer:0.3.1-offline-test-beta-runtime",
+      "service": "reviewer",
+      "sha256": "919667b5855a339f2ffcda3807447f59725ff7b5ff5882194eaaacbe9d1b975f",
+      "size_bytes": 352,
+      "version": "0.3.1-offline-test"
+    },
+    "worker": {
+      "architecture": "linux-amd64",
+      "archive": "worker-0.3.1-offline-test-linux-amd64.tar.zst",
+      "channel": "beta",
+      "compression": "zstd",
+      "edition": "runtime",
+      "image_id": "sha256:35304b47735c5b144ed7ccde0e360ac726856ed31bfbb1f3ed75d86877bd8524",
+      "image_tag": "connexin/worker:0.3.1-offline-test-beta-runtime",
+      "service": "worker",
+      "sha256": "0a63ccced4d135f009415c6bc82e61109f12eeed6e2fb3f375132f59967d73a1",
+      "size_bytes": 350,
+      "version": "0.3.1-offline-test"
+    }
+  },
+  "bundle_kind": "full",
+  "channel": "beta",
+  "created_at": "2026-07-26T10:47:00.844325+00:00",
+  "edition": "runtime",
+  "integrity": {
+    "sha256": "sha256:3003d9b839c1ebc0c1432305a8aea0ebf18a9adc4973dabd892358346aad63d8"
+  },
+  "name": "connexin",
+  "platforms_declared": [
+    "linux-amd64"
+  ],
+  "platforms_live_tested": [],
+  "schema_version": "connexin.signed-bundle.v1",
+  "version": "0.3.1-offline-test"
+}
