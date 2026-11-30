@@ -1,0 +1,12 @@
+\newcommand{\TrialsPerAttack}{100}
+\newcommand{\HandoffN}{1{,}000}
+\newcommand{\BaseBlockedNetPolicy}{500 of 500}
+\newcommand{\BaseIdentityAttacksSucceeded}{600}
+\newcommand{\BaseIdentityAttacksTotal}{600}
+\newcommand{\HardTotalAttempts}{1{,}200}
+\newcommand{\HardSucceeded}{0}
+\newcommand{\HardOverheadSentence}{for 1\,KB messages the relay added a median of 0.29\,ms per handoff over a direct route in the baseline and 0.53\,ms in the hardened variant, and hardening reduced relay throughput at 16 concurrent senders by 8\%.}
+\newcommand{\HardOverheadSentenceCap}{The added cost was small: for 1\,KB messages the relay added a median of 0.29\,ms per handoff over a direct route in the baseline and 0.53\,ms in the hardened variant, and hardening reduced relay throughput at 16 concurrent senders by 8\%.}
+\newcommand{\HardBlockedSentence}{all 1{,}200 attempts}
+\newcommand{\EnvHost}{2 vCPU, 8\,GB RAM, Linux 6.8.0-149-generic, Docker 29.1.3}
+\newcommand{\DiscussionCost}{Mediation cost little per message: the paired median difference between relay and direct handoff was 0.29\,ms for 1\,KB messages in the baseline and 0.53\,ms in the hardened variant, so hardening added about 0.23\,ms per handoff (comparing paired differences reduces the effect of run-to-run drift, which moved the direct route itself by 0.24\,ms between runs). The dominant end-to-end cost was not mediation but polling: with the agents' 0.5\,s polling interval, median delivery took 265\,ms against 2.0\,ms for a direct send. A push-based relay would remove most of that delay without giving up mediation.}
